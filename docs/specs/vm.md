@@ -85,7 +85,7 @@ The runtime is the board environment that natives act on. `vm-core` defines it a
 pub trait Runtime {
     const TARGET: u16;
     fn allocate(&mut self) -> Memory<'static>;
-    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind>;
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), Fault>;
 }
 ```
 
@@ -163,10 +163,10 @@ Held by the engine.
 - Natives get buffers from it as `ptr len` pairs, through `Engine::mem`:
 
   ```rust
-  pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], ErrorKind>;
+  pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], Fault>;
   ```
 
-  It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `ErrorKind::BadMem`. A negative `ptr` or `len` is out of range too, so a native passes the values it popped as they are.
+  It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `Fault::BadMem`. A negative `ptr` or `len` is out of range too, so a native passes the values it popped as they are.
 - Words are 32-bit little-endian, and addresses need no alignment.
 - **Cleared on load:** `Engine::load` sets every byte to `0`, then copies the image's data section to the start, so a program never sees the previous program's buffers.
 
@@ -201,7 +201,7 @@ vm-thingbot/           not in the workspace, built from its own directory
 | `vm-core/src/runtime.rs`               | `Runtime` trait: `allocate`, `invoke`                                              |
 | `vm-core/src/runtime/define.rs`        | Native id ranges                                                                   |
 | `vm-core/src/runtime/memory.rs`        | `Memory`                                                                           |
-| `vm-core/src/engine/error.rs`          | `Error`, `ErrorKind`                                                               |
+| `vm-core/src/engine/error.rs`          | `EngineError`, `Fault`                                                             |
 | `vm-core/tests/vm.rs`                  | Fault, wait, load and end-to-end program tests                                     |
 | `vm-linux/src/main.rs`                 | Linux host: run loop, `WAIT` with `thread::sleep`                                  |
 | `vm-linux/src/runtime.rs`              | `LinuxRuntime`: memory with `vec!`, no natives                                     |
@@ -227,7 +227,7 @@ loop {
         Ok(Status::Yielded) => embassy_futures::yield_now().await,
         Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
         Ok(Status::Halted) => break,
-        Err(e) => break, // e.kind at e.pc
+        Err(e) => break, // e.fault at e.pc
     }
 }
 ```
@@ -257,14 +257,14 @@ The same context can load and run several programs one after another.
 
 ### Engine::run
 
-`pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error>`
+`pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, EngineError>`
 
 Steps the context at most `config.instr_slice` instructions, until it halts, waits, faults or uses up the slice:
 
 - `Ok(Status::Halted)`: the program executed `HLT`. Calling `run` again returns `Halted` at once.
 - `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `run` again to resume after the `WAIT`.
 - `Ok(Status::Yielded)`: `config.instr_slice` instructions ran without halting or waiting. The context keeps its state, and the next `run` continues at `pc`.
-- `Err(Error { pc, kind })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `run` returns `Halted` from then on.
+- `Err(EngineError { pc, fault })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `run` returns `Halted` from then on.
 
 The engine never sleeps itself, so how to pause is up to the host. `vm-thingbot` awaits an embassy `Timer`, so other tasks keep running. `vm-linux` calls `thread::sleep`.
 
@@ -282,12 +282,12 @@ Engine::run:
 
 - Opcodes that take an operand fetch it with the same fetch, which also advances `pc`.
 - After an opcode, `pc` points at the next instruction unless the opcode changed it (`JMP`, `JNZ`, `CALL`, `RET`).
-- `Error::pc` is the word index of the instruction that faulted.
+- `EngineError::pc` is the word index of the instruction that faulted.
 - At `debug` log level, the engine logs `pc`, the opcode and `sp` for every instruction.
 
 ## Dispatch
 
-`Engine::step` dispatches each opcode with one `match` on the opcode constants in `op.rs`. Any other value returns `ErrorKind::BadOpcode`.
+`Engine::step` dispatches each opcode with one `match` on the opcode constants in `op.rs`. Any other value returns `Fault::BadOpcode`.
 
 Adding an opcode:
 
@@ -302,7 +302,7 @@ Board functions are added as natives instead (see [Natives](#natives)).
 
 A native is a runtime function, reached through `Runtime::invoke`. `INVOKE_NATIVE id` checks that `id` is in `0 .. 0xFFFF`, then calls `runtime.invoke(id, ctx)`; the runtime dispatches on `id` itself.
 
-A native pops its own arguments with `Engine::pop`, reaches buffers through `Engine::mem`, and reaches hardware through the runtime. On a runtime failure it logs the cause and returns `ErrorKind::NativeFailed`. A runtime returns `ErrorKind::BadNative(id)` for an id it does not provide. Either error halts the instance.
+A native pops its own arguments with `Engine::pop`, reaches buffers through `Engine::mem`, and reaches hardware through the runtime. On a runtime failure it logs the cause and returns `Fault::NativeFailed`. A runtime returns `Fault::BadNative(id)` for an id it does not provide. Either error halts the instance.
 
 ### Id ranges
 
@@ -315,7 +315,7 @@ On ThingBot, `impl Runtime for ThingbotRuntime` in `vm-thingbot/src/runtime.rs` 
 Adding a specific native to a host:
 
 1. Add its id constant after the last one.
-2. Write `fn <name>(ctx: &mut Context, rt: &mut <Runtime type>) -> Result<(), ErrorKind>`.
+2. Write `fn <name>(ctx: &mut Context, rt: &mut <Runtime type>) -> Result<(), Fault>`.
 3. Add its arm to the `match` in the host's `Runtime::invoke`.
 4. Document it in the host's native spec, e.g. [native_thingbot.md](native_thingbot.md).
 
@@ -352,9 +352,9 @@ There is no heap: `esp-alloc` is not used. The VM memory and the 16 KB program i
 
 ## Errors and halting
 
-`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors. `Error` and `ErrorKind` implement `Display` (`division by zero at pc 4`), so every host reports the same messages. Errors from loading an image are `ImageError`, not `ErrorKind` (see [image.md](image.md#errors)).
+`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(EngineError { pc, fault })` and the instance halts. The host logs it; the engine itself does not log errors. `EngineError` and `Fault` implement `Display` (`division by zero at pc 4`), so every host reports the same messages. Errors from loading an image are `ImageError`, not `Fault` (see [image.md](image.md#errors)).
 
-| `ErrorKind`          | Raised by                                       |
+| `Fault`              | Raised by                                       |
 |----------------------|-------------------------------------------------|
 | `BadOpcode(op)`      | `Engine::step`, unknown opcode                  |
 | `PcOutOfRange`       | Fetch past the end, or a negative jump/call target |

@@ -1,4 +1,4 @@
-use vm_core::{Context, ERR_AGAIN, Engine, ErrorKind, Memory, PRINT_INT, PRINT_STR, READ_STR, Runtime, TARGET_LINUX};
+use vm_core::{Context, ERR_AGAIN, Engine, Fault, Memory, PRINT_INT, PRINT_STR, READ_STR, Runtime, TARGET_LINUX};
 
 pub struct LinuxRuntime;
 
@@ -17,7 +17,7 @@ impl Runtime for LinuxRuntime {
         }
     }
 
-    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind> {
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), Fault> {
         match id {
             PRINT_INT => println!("{}", Engine::pop(ctx)?),
             PRINT_STR => {
@@ -32,7 +32,7 @@ impl Runtime for LinuxRuntime {
                 Engine::mem(ctx, ptr, len)?;
                 Engine::push(ctx, ERR_AGAIN)?;
             }
-            _ => return Err(ErrorKind::BadNative(id)),
+            _ => return Err(Fault::BadNative(id)),
         }
         Ok(())
     }

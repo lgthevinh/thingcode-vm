@@ -106,7 +106,7 @@ Where the bytes come from is up to the host:
 
 ## Errors
 
-Load errors are `ImageError`, in `vm-core/src/program/error.rs`, separate from the runtime faults in `ErrorKind`: they happen before the program runs, so they have no pc. `ImageError` implements `Display`.
+Load errors are `ImageError`, in `vm-core/src/program/error.rs`, separate from the runtime faults in `Fault`: they happen before the program runs, so they have no pc. `ImageError` implements `Display`.
 
 | `ImageError`             | Raised by      | When                                                        |
 |--------------------------|----------------|-------------------------------------------------------------|

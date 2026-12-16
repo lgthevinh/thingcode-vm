@@ -1,7 +1,7 @@
 use log::{error, info};
 use static_cell::ConstStaticCell;
 use vm_core::{
-    Context, ERR_AGAIN, Engine, ErrorKind, Memory, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR, Runtime,
+    Context, ERR_AGAIN, Engine, Fault, Memory, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR, Runtime,
     TARGET_THINGBOT,
 };
 
@@ -42,7 +42,7 @@ impl Runtime for ThingbotRuntime {
         }
     }
 
-    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind> {
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), Fault> {
         match id {
             PRINT_INT => print_int(ctx),
             PRINT_STR => print_str(ctx),
@@ -52,17 +52,17 @@ impl Runtime for ThingbotRuntime {
             SPIN => spin(ctx, &mut self.board.actuator),
             BUZZ => buzz(ctx, &mut self.board.actuator),
             LED => led(ctx, &mut self.board.actuator),
-            _ => Err(ErrorKind::BadNative(id)),
+            _ => Err(Fault::BadNative(id)),
         }
     }
 }
 
-fn print_int(ctx: &mut Context) -> Result<(), ErrorKind> {
+fn print_int(ctx: &mut Context) -> Result<(), Fault> {
     info!("{}", Engine::pop(ctx)?);
     Ok(())
 }
 
-fn print_str(ctx: &mut Context) -> Result<(), ErrorKind> {
+fn print_str(ctx: &mut Context) -> Result<(), Fault> {
     let len = Engine::pop(ctx)?;
     let ptr = Engine::pop(ctx)?;
     let bytes = Engine::mem(ctx, ptr, len)?;
@@ -74,44 +74,44 @@ fn print_str(ctx: &mut Context) -> Result<(), ErrorKind> {
 }
 
 // No input source on ThingBot yet, so a line is never waiting
-fn read_str(ctx: &mut Context) -> Result<(), ErrorKind> {
+fn read_str(ctx: &mut Context) -> Result<(), Fault> {
     let len = Engine::pop(ctx)?;
     let ptr = Engine::pop(ctx)?;
     Engine::mem(ctx, ptr, len)?;
     Engine::push(ctx, ERR_AGAIN)
 }
 
-fn check(res: Result<(), ActuatorError>) -> Result<(), ErrorKind> {
+fn check(res: Result<(), ActuatorError>) -> Result<(), Fault> {
     res.map_err(|e| {
         error!("actuator failed: {e:?}");
-        ErrorKind::NativeFailed
+        Fault::NativeFailed
     })
 }
 
-fn motor(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
+fn motor(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
     let speed = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
     check(actuator.set_motor_speed(id, speed))
 }
 
-fn servo(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
+fn servo(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
     let angle = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
     check(actuator.set_servo_angle(id, angle))
 }
 
-fn spin(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
+fn spin(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
     let speed = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
     check(actuator.set_servo_speed(id, speed))
 }
 
-fn buzz(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
+fn buzz(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
     let duty = Engine::pop(ctx)?;
     check(actuator.set_buzzer(duty))
 }
 
-fn led(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
+fn led(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
     let brightness = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
     check(actuator.set_led(id, brightness))

@@ -1,6 +1,6 @@
 # Thingcode Opcode Specification
 
-Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-core/src/op.rs` and executed by `Engine::step` in `vm-core/src/engine.rs`. Errors are defined by `ErrorKind` in `vm-core/src/engine/error.rs`. Runtime functions reached through `INVOKE_NATIVE` are specified in [native_common.md](native_common.md) and, for ThingBot, [native_thingbot.md](native_thingbot.md).
+Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-core/src/op.rs` and executed by `Engine::step` in `vm-core/src/engine.rs`. Faults are defined by `Fault` in `vm-core/src/engine/error.rs`. Runtime functions reached through `INVOKE_NATIVE` are specified in [native_common.md](native_common.md) and, for ThingBot, [native_thingbot.md](native_thingbot.md).
 
 ## Table of Contents
 
@@ -255,9 +255,9 @@ Stores one word into memory.
 
 ## Errors
 
-A fault halts the VM: `Engine::run` returns `Err(Error { pc, kind })`, where `pc` is the word index of the faulting instruction. The host logs it. `ErrorKind` is defined in `vm-core/src/engine/error.rs`:
+A fault halts the VM: `Engine::run` returns `Err(EngineError { pc, fault })`, where `pc` is the word index of the faulting instruction. The host logs it. `Fault` is defined in `vm-core/src/engine/error.rs`:
 
-| `ErrorKind`          | Trigger                                                       |
+| `Fault`              | Trigger                                                       |
 |----------------------|---------------------------------------------------------------|
 | `BadOpcode(op)`      | Opcode value with no meaning                                  |
 | `PcOutOfRange`       | Fetch past the end of the program, or a negative jump target  |

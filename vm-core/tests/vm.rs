@@ -1,6 +1,6 @@
 use vm_core::op::*;
 use vm_core::{
-    Config, Context, Engine, Error, ErrorKind, ErrorKind::*, Image, ImageError, LoadError, Loader, MAGIC, Memory,
+    Config, Context, Engine, EngineError, Fault, Fault::*, Image, ImageError, LoadError, Loader, MAGIC, Memory,
     NATIVE_SPECIFIC_BASE, Runtime, Status, TARGET_ANY, VERSION, read_image,
 };
 
@@ -48,7 +48,7 @@ impl Runtime for Rt {
         }
     }
 
-    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind> {
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), Fault> {
         match id {
             RECORD => {
                 let arg = Engine::pop(ctx)?;
@@ -65,7 +65,7 @@ fn stack<'c>(ctx: &'c Context) -> &'c [i32] {
     &ctx.memory.stack[..ctx.sp]
 }
 
-fn run(words: &[i32]) -> (Result<Status, Error>, Context<'static>, Rt) {
+fn run(words: &[i32]) -> (Result<Status, EngineError>, Context<'static>, Rt) {
     let mut rt = Rt::default();
     let mut ctx = Context::new(rt.allocate());
     Engine::load(&mut ctx, &rt, &prog(words)).unwrap();
@@ -76,7 +76,7 @@ fn run(words: &[i32]) -> (Result<Status, Error>, Context<'static>, Rt) {
 #[test]
 fn faults_halt_instead_of_panicking() {
     let mem_end = MEM_LEN as i32;
-    let cases: &[(&[i32], usize, ErrorKind)] = &[
+    let cases: &[(&[i32], usize, Fault)] = &[
         (&[ADD], 0, StackUnderflow),
         (&[PSH, 1, PSH, 1, PSH, 1, PSH, 1, PSH, 1], 8, StackOverflow),
         (&[CALL, 0], 0, CallOverflow),
@@ -102,9 +102,9 @@ fn faults_halt_instead_of_panicking() {
         (&[INVOKE_NATIVE, FAIL], 0, NativeFailed),
     ];
 
-    for &(words, pc, kind) in cases {
+    for &(words, pc, fault) in cases {
         let (res, mut ctx, mut rt) = run(words);
-        assert_eq!(res, Err(Error { pc, kind }), "{words:?}");
+        assert_eq!(res, Err(EngineError { pc, fault }), "{words:?}");
         assert_eq!(
             engine(INSTR_SLICE).run(&mut ctx, &mut rt),
             Ok(Status::Halted),
@@ -166,8 +166,8 @@ fn parse_rejects_bad_images() {
 
     assert!(Image::parse(&ok).is_ok());
     assert_eq!(Image::len(ok.first_chunk().unwrap()), Ok(ok.len()));
-    for (bytes, kind) in cases {
-        assert_eq!(Image::parse(&bytes).err(), Some(kind), "{bytes:?}");
+    for (bytes, error) in cases {
+        assert_eq!(Image::parse(&bytes).err(), Some(error), "{bytes:?}");
     }
 }
 

@@ -1,7 +1,7 @@
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErrorKind {
+pub enum Fault {
     BadOpcode(i32),
     PcOutOfRange,
     StackOverflow,
@@ -15,7 +15,7 @@ pub enum ErrorKind {
     NativeFailed,
 }
 
-impl fmt::Display for ErrorKind {
+impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::BadOpcode(op) => write!(f, "bad opcode {op}"),
@@ -34,13 +34,13 @@ impl fmt::Display for ErrorKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Error {
+pub struct EngineError {
     pub pc: usize,
-    pub kind: ErrorKind,
+    pub fault: Fault,
 }
 
-impl fmt::Display for Error {
+impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{} at pc {}", self.kind, self.pc)
+        write!(f, "{} at pc {}", self.fault, self.pc)
     }
 }

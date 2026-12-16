@@ -2,12 +2,12 @@ mod config;
 mod error;
 
 pub use config::Config;
-pub use error::{Error, ErrorKind};
+pub use error::{EngineError, Fault};
 
 use crate::op::*;
 use crate::program::{Context, Image, ImageError};
 use crate::runtime::{NATIVE_ID_MAX, Runtime, TARGET_ANY};
-use ErrorKind::*;
+use Fault::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -48,7 +48,7 @@ impl Engine {
         Ok(())
     }
 
-    pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error> {
+    pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, EngineError> {
         for _ in 0..self.config.instr_slice {
             if ctx.halted {
                 break;
@@ -58,9 +58,9 @@ impl Engine {
                 Ok(None) => {}
                 Ok(Some(Status::Halted)) => ctx.halted = true,
                 Ok(Some(status)) => return Ok(status),
-                Err(kind) => {
+                Err(fault) => {
                     ctx.halted = true;
-                    return Err(Error { pc, kind });
+                    return Err(EngineError { pc, fault });
                 }
             }
         }
@@ -68,18 +68,18 @@ impl Engine {
         Ok(if ctx.halted { Status::Halted } else { Status::Yielded })
     }
 
-    pub fn push(ctx: &mut Context, val: i32) -> Result<(), ErrorKind> {
+    pub fn push(ctx: &mut Context, val: i32) -> Result<(), Fault> {
         *ctx.memory.stack.get_mut(ctx.sp).ok_or(StackOverflow)? = val;
         ctx.sp += 1;
         Ok(())
     }
 
-    pub fn pop(ctx: &mut Context) -> Result<i32, ErrorKind> {
+    pub fn pop(ctx: &mut Context) -> Result<i32, Fault> {
         ctx.sp = ctx.sp.checked_sub(1).ok_or(StackUnderflow)?;
         Ok(ctx.memory.stack[ctx.sp])
     }
 
-    pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], ErrorKind> {
+    pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], Fault> {
         usize::try_from(ptr)
             .ok()
             .zip(usize::try_from(len).ok())
@@ -87,7 +87,7 @@ impl Engine {
             .ok_or(BadMem { ptr, len })
     }
 
-    fn fetch(ctx: &mut Context) -> Result<i32, ErrorKind> {
+    fn fetch(ctx: &mut Context) -> Result<i32, Fault> {
         let word = ctx
             .pc
             .checked_mul(4)
@@ -97,13 +97,13 @@ impl Engine {
         Ok(i32::from_le_bytes(*word))
     }
 
-    fn binary(ctx: &mut Context, f: fn(i32, i32) -> Result<i32, ErrorKind>) -> Result<(), ErrorKind> {
+    fn binary(ctx: &mut Context, f: fn(i32, i32) -> Result<i32, Fault>) -> Result<(), Fault> {
         let b = Self::pop(ctx)?;
         let a = Self::pop(ctx)?;
         Self::push(ctx, f(a, b)?)
     }
 
-    fn step(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Option<Status>, ErrorKind> {
+    fn step(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Option<Status>, Fault> {
         let op = Self::fetch(ctx)?;
         log::debug!("pc {} op {} sp {}", ctx.pc - 1, op, ctx.sp);
 
@@ -179,6 +179,6 @@ impl Engine {
     }
 }
 
-fn target(to: i32) -> Result<usize, ErrorKind> {
+fn target(to: i32) -> Result<usize, Fault> {
     usize::try_from(to).map_err(|_| PcOutOfRange)
 }

@@ -7,12 +7,12 @@ pub use define::{
 };
 pub use memory::Memory;
 
-use crate::engine::ErrorKind;
+use crate::engine::Fault;
 use crate::program::Context;
 
 pub trait Runtime {
     const TARGET: u16;
 
     fn allocate(&mut self) -> Memory<'static>;
-    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind>;
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), Fault>;
 }
