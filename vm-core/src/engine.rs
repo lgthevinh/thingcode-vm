@@ -1,146 +1,167 @@
-use crate::error::ErrorKind::{self, *};
-use crate::op::*;
-use crate::runtime::{Memory, NATIVE_ID_MAX, Runtime};
-use crate::vm::Status;
+mod program;
 
-pub struct Engine<'m> {
-    pc: usize,
-    sp: usize,
-    call_sp: usize,
-    stack: &'m mut [i32],
-    call_stack: &'m mut [u32],
-    mem: &'m mut [u8],
+pub use program::Context;
+
+use crate::error::{
+    Error,
+    ErrorKind::{self, *},
+};
+use crate::op::*;
+use crate::runtime::{NATIVE_ID_MAX, Runtime};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Halted,
+    Waiting(u32),
 }
 
-impl<'m> Engine<'m> {
-    pub fn new(memory: Memory<'m>) -> Self {
-        Self {
+pub struct Engine;
+
+impl Engine {
+    pub fn context<'p>(rt: &mut impl Runtime) -> Context<'p> {
+        Context {
+            prog: &[],
             pc: 0,
             sp: 0,
             call_sp: 0,
-            stack: memory.stack,
-            call_stack: memory.call_stack,
-            mem: memory.mem,
+            memory: rt.allocate(),
+            halted: true,
         }
     }
 
-    pub fn reset(&mut self) {
-        self.pc = 0;
-        self.sp = 0;
-        self.call_sp = 0;
-        self.mem.fill(0);
-    }
+    pub fn load<'p>(ctx: &mut Context<'p>, prog: &'p [u8]) -> Result<(), ErrorKind> {
+        if !prog.len().is_multiple_of(4) {
+            return Err(BadProgram);
+        }
 
-    pub fn pc(&self) -> usize {
-        self.pc
-    }
-
-    pub fn stack(&self) -> &[i32] {
-        &self.stack[..self.sp]
-    }
-
-    pub fn push(&mut self, val: i32) -> Result<(), ErrorKind> {
-        *self.stack.get_mut(self.sp).ok_or(StackOverflow)? = val;
-        self.sp += 1;
+        ctx.prog = prog;
+        ctx.pc = 0;
+        ctx.sp = 0;
+        ctx.call_sp = 0;
+        ctx.memory.mem.fill(0);
+        ctx.halted = false;
         Ok(())
     }
 
-    pub fn pop(&mut self) -> Result<i32, ErrorKind> {
-        self.sp = self.sp.checked_sub(1).ok_or(StackUnderflow)?;
-        Ok(self.stack[self.sp])
+    pub fn run(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error> {
+        while !ctx.halted {
+            let pc = ctx.pc;
+            match Self::step(ctx, rt) {
+                Ok(None) => {}
+                Ok(Some(Status::Halted)) => ctx.halted = true,
+                Ok(Some(waiting)) => return Ok(waiting),
+                Err(kind) => {
+                    ctx.halted = true;
+                    return Err(Error { pc, kind });
+                }
+            }
+        }
+
+        Ok(Status::Halted)
     }
 
-    pub fn mem(&mut self, ptr: i32, len: usize) -> Result<&mut [u8], ErrorKind> {
+    pub fn push(ctx: &mut Context, val: i32) -> Result<(), ErrorKind> {
+        *ctx.memory.stack.get_mut(ctx.sp).ok_or(StackOverflow)? = val;
+        ctx.sp += 1;
+        Ok(())
+    }
+
+    pub fn pop(ctx: &mut Context) -> Result<i32, ErrorKind> {
+        ctx.sp = ctx.sp.checked_sub(1).ok_or(StackUnderflow)?;
+        Ok(ctx.memory.stack[ctx.sp])
+    }
+
+    pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: usize) -> Result<&'c mut [u8], ErrorKind> {
         usize::try_from(ptr)
             .ok()
-            .and_then(|p| self.mem.get_mut(p..p.checked_add(len)?))
+            .and_then(|p| ctx.memory.mem.get_mut(p..p.checked_add(len)?))
             .ok_or(BadMem { ptr, len })
     }
 
-    fn fetch(&mut self, prog: &[u8]) -> Result<i32, ErrorKind> {
-        let word = self
+    fn fetch(ctx: &mut Context) -> Result<i32, ErrorKind> {
+        let word = ctx
             .pc
             .checked_mul(4)
-            .and_then(|at| prog.get(at..)?.first_chunk::<4>())
+            .and_then(|at| ctx.prog.get(at..)?.first_chunk::<4>())
             .ok_or(PcOutOfRange)?;
-        self.pc += 1;
+        ctx.pc += 1;
         Ok(i32::from_le_bytes(*word))
     }
 
-    fn binary(&mut self, f: fn(i32, i32) -> Result<i32, ErrorKind>) -> Result<(), ErrorKind> {
-        let b = self.pop()?;
-        let a = self.pop()?;
-        self.push(f(a, b)?)
+    fn binary(ctx: &mut Context, f: fn(i32, i32) -> Result<i32, ErrorKind>) -> Result<(), ErrorKind> {
+        let b = Self::pop(ctx)?;
+        let a = Self::pop(ctx)?;
+        Self::push(ctx, f(a, b)?)
     }
 
-    pub fn step(&mut self, prog: &[u8], rt: &mut impl Runtime) -> Result<Option<Status>, ErrorKind> {
-        let op = self.fetch(prog)?;
-        log::debug!("pc {} op {} sp {}", self.pc - 1, op, self.sp);
+    fn step(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Option<Status>, ErrorKind> {
+        let op = Self::fetch(ctx)?;
+        log::debug!("pc {} op {} sp {}", ctx.pc - 1, op, ctx.sp);
 
         match op {
             HLT => return Ok(Some(Status::Halted)),
             PSH => {
-                let val = self.fetch(prog)?;
-                self.push(val)?;
+                let val = Self::fetch(ctx)?;
+                Self::push(ctx, val)?;
             }
-            ADD => self.binary(|a, b| Ok(a.wrapping_add(b)))?,
-            SUB => self.binary(|a, b| Ok(a.wrapping_sub(b)))?,
-            MUL => self.binary(|a, b| Ok(a.wrapping_mul(b)))?,
-            DIV => self.binary(|a, b| if b == 0 { Err(DivByZero) } else { Ok(a.wrapping_div(b)) })?,
-            MOD => self.binary(|a, b| if b == 0 { Err(DivByZero) } else { Ok(a.wrapping_rem(b)) })?,
-            GT => self.binary(|a, b| Ok((a > b) as i32))?,
-            GTE => self.binary(|a, b| Ok((a >= b) as i32))?,
-            LT => self.binary(|a, b| Ok((a < b) as i32))?,
-            LTE => self.binary(|a, b| Ok((a <= b) as i32))?,
-            EQ => self.binary(|a, b| Ok((a == b) as i32))?,
-            NEQ => self.binary(|a, b| Ok((a != b) as i32))?,
-            JMP => self.pc = target(self.fetch(prog)?)?,
+            ADD => Self::binary(ctx, |a, b| Ok(a.wrapping_add(b)))?,
+            SUB => Self::binary(ctx, |a, b| Ok(a.wrapping_sub(b)))?,
+            MUL => Self::binary(ctx, |a, b| Ok(a.wrapping_mul(b)))?,
+            DIV => Self::binary(ctx, |a, b| if b == 0 { Err(DivByZero) } else { Ok(a.wrapping_div(b)) })?,
+            MOD => Self::binary(ctx, |a, b| if b == 0 { Err(DivByZero) } else { Ok(a.wrapping_rem(b)) })?,
+            GT => Self::binary(ctx, |a, b| Ok((a > b) as i32))?,
+            GTE => Self::binary(ctx, |a, b| Ok((a >= b) as i32))?,
+            LT => Self::binary(ctx, |a, b| Ok((a < b) as i32))?,
+            LTE => Self::binary(ctx, |a, b| Ok((a <= b) as i32))?,
+            EQ => Self::binary(ctx, |a, b| Ok((a == b) as i32))?,
+            NEQ => Self::binary(ctx, |a, b| Ok((a != b) as i32))?,
+            JMP => ctx.pc = target(Self::fetch(ctx)?)?,
             JNZ => {
-                let to = target(self.fetch(prog)?)?;
-                if self.pop()? != 0 {
-                    self.pc = to;
+                let to = target(Self::fetch(ctx)?)?;
+                if Self::pop(ctx)? != 0 {
+                    ctx.pc = to;
                 }
             }
             CALL => {
-                let to = target(self.fetch(prog)?)?;
-                let ret = u32::try_from(self.pc).map_err(|_| PcOutOfRange)?;
-                *self.call_stack.get_mut(self.call_sp).ok_or(CallOverflow)? = ret;
-                self.call_sp += 1;
-                self.pc = to;
+                let to = target(Self::fetch(ctx)?)?;
+                let ret = u32::try_from(ctx.pc).map_err(|_| PcOutOfRange)?;
+                *ctx.memory.call_stack.get_mut(ctx.call_sp).ok_or(CallOverflow)? = ret;
+                ctx.call_sp += 1;
+                ctx.pc = to;
             }
             RET => {
-                self.call_sp = self.call_sp.checked_sub(1).ok_or(CallUnderflow)?;
-                self.pc = self.call_stack[self.call_sp] as usize;
+                ctx.call_sp = ctx.call_sp.checked_sub(1).ok_or(CallUnderflow)?;
+                ctx.pc = ctx.memory.call_stack[ctx.call_sp] as usize;
             }
-            WAIT => return Ok(Some(Status::Waiting(self.pop()?.max(0) as u32))),
+            WAIT => return Ok(Some(Status::Waiting(Self::pop(ctx)?.max(0) as u32))),
             INVOKE_STATIC => return Err(NotImplemented),
             INVOKE_NATIVE => {
-                let id = self.fetch(prog)?;
+                let id = Self::fetch(ctx)?;
                 if !(0..=NATIVE_ID_MAX).contains(&id) {
                     return Err(BadNative(id));
                 }
-                rt.invoke(id, self)?;
+                rt.invoke(id, ctx)?;
             }
             MLOAD8 => {
-                let addr = self.pop()?;
-                let byte = self.mem(addr, 1)?[0];
-                self.push(byte as i32)?;
+                let addr = Self::pop(ctx)?;
+                let byte = Self::mem(ctx, addr, 1)?[0];
+                Self::push(ctx, byte as i32)?;
             }
             MSTORE8 => {
-                let byte = self.pop()?;
-                let addr = self.pop()?;
-                self.mem(addr, 1)?[0] = byte as u8;
+                let byte = Self::pop(ctx)?;
+                let addr = Self::pop(ctx)?;
+                Self::mem(ctx, addr, 1)?[0] = byte as u8;
             }
             MLOAD32 => {
-                let addr = self.pop()?;
-                let b = self.mem(addr, 4)?;
+                let addr = Self::pop(ctx)?;
+                let b = Self::mem(ctx, addr, 4)?;
                 let word = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                self.push(word)?;
+                Self::push(ctx, word)?;
             }
             MSTORE32 => {
-                let word = self.pop()?;
-                let addr = self.pop()?;
-                self.mem(addr, 4)?.copy_from_slice(&word.to_le_bytes());
+                let word = Self::pop(ctx)?;
+                let addr = Self::pop(ctx)?;
+                Self::mem(ctx, addr, 4)?.copy_from_slice(&word.to_le_bytes());
             }
             _ => return Err(BadOpcode(op)),
         }

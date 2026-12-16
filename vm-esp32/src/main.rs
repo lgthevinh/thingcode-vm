@@ -17,7 +17,7 @@ use esp_hal::clock::CpuClock;
 use esp_hal::i2c::master::{Config, I2c};
 use esp_hal::timer::timg::TimerGroup;
 use log::{error, info};
-use vm_core::{Status, Vm};
+use vm_core::{Engine, Status};
 
 use act::Act;
 
@@ -41,10 +41,10 @@ async fn main(_spawner: Spawner) -> ! {
         .with_scl(peripherals.GPIO9);
     let mut act = Act::new(i2c).expect("PCA9685 init");
 
-    let mut vm = Vm::new(&mut act);
+    let mut ctx = Engine::context(&mut act);
 
     loop {
-        match vm.run(&mut act) {
+        match Engine::run(&mut ctx, &mut act) {
             Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
             Ok(Status::Halted) => {
                 info!("halt");

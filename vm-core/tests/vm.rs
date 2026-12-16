@@ -1,5 +1,5 @@
 use vm_core::op::*;
-use vm_core::{Engine, Error, ErrorKind, ErrorKind::*, Memory, NATIVE_SPECIFIC_BASE, Runtime, Status, Vm};
+use vm_core::{Context, Engine, Error, ErrorKind, ErrorKind::*, Memory, NATIVE_SPECIFIC_BASE, Runtime, Status};
 
 fn prog(words: &[i32]) -> &'static [u8] {
     words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>().leak()
@@ -24,10 +24,10 @@ impl Runtime for Rt {
         }
     }
 
-    fn invoke(&mut self, id: i32, e: &mut Engine) -> Result<(), ErrorKind> {
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind> {
         match id {
             RECORD => {
-                let arg = e.pop()?;
+                let arg = Engine::pop(ctx)?;
                 self.0.push((id, arg));
                 Ok(())
             }
@@ -37,12 +37,16 @@ impl Runtime for Rt {
     }
 }
 
-fn run(words: &[i32]) -> (Result<Status, Error>, Vm<'static>, Rt) {
+fn stack<'c>(ctx: &'c Context) -> &'c [i32] {
+    &ctx.memory.stack[..ctx.sp]
+}
+
+fn run(words: &[i32]) -> (Result<Status, Error>, Context<'static>, Rt) {
     let mut rt = Rt::default();
-    let mut vm = Vm::new(&mut rt);
-    vm.load(prog(words)).unwrap();
-    let res = vm.run(&mut rt);
-    (res, vm, rt)
+    let mut ctx = Engine::context(&mut rt);
+    Engine::load(&mut ctx, prog(words)).unwrap();
+    let res = Engine::run(&mut ctx, &mut rt);
+    (res, ctx, rt)
 }
 
 #[test]
@@ -75,9 +79,13 @@ fn faults_halt_instead_of_panicking() {
     ];
 
     for &(words, pc, kind) in cases {
-        let (res, mut vm, mut rt) = run(words);
+        let (res, mut ctx, mut rt) = run(words);
         assert_eq!(res, Err(Error { pc, kind }), "{words:?}");
-        assert_eq!(vm.run(&mut rt), Ok(Status::Halted), "{words:?} not halted");
+        assert_eq!(
+            Engine::run(&mut ctx, &mut rt),
+            Ok(Status::Halted),
+            "{words:?} not halted"
+        );
     }
 }
 
@@ -88,39 +96,39 @@ fn overflow_wraps() {
         ([PSH, i32::MIN, PSH, -1, DIV], i32::MIN),
         ([PSH, i32::MIN, PSH, -1, MOD], 0),
     ] {
-        let (res, vm, _) = run(&[&words[..], &[HLT]].concat());
+        let (res, ctx, _) = run(&[&words[..], &[HLT]].concat());
         assert_eq!(res, Ok(Status::Halted));
-        assert_eq!(vm.engine().stack(), [want]);
+        assert_eq!(stack(&ctx), [want]);
     }
 }
 
 #[test]
 fn wait_yields_and_resumes() {
-    let (res, mut vm, mut rt) = run(&[PSH, 200, WAIT, PSH, -5, WAIT, PSH, 7, HLT]);
+    let (res, mut ctx, mut rt) = run(&[PSH, 200, WAIT, PSH, -5, WAIT, PSH, 7, HLT]);
     assert_eq!(res, Ok(Status::Waiting(200)));
-    assert_eq!(vm.run(&mut rt), Ok(Status::Waiting(0)));
-    assert_eq!(vm.run(&mut rt), Ok(Status::Halted));
-    assert_eq!(vm.engine().stack(), [7]);
+    assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Waiting(0)));
+    assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Halted));
+    assert_eq!(stack(&ctx), [7]);
 }
 
 #[test]
 fn load_validates_and_clears() {
     let mut rt = Rt::default();
-    let mut vm = Vm::new(&mut rt);
-    assert_eq!(vm.load(&[0, 0, 0]), Err(BadProgram));
-    assert_eq!(vm.run(&mut rt), Ok(Status::Halted));
+    let mut ctx = Engine::context(&mut rt);
+    assert_eq!(Engine::load(&mut ctx, &[0, 0, 0]), Err(BadProgram));
+    assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Halted));
 
-    vm.load(prog(&[PSH, 0, PSH, -1, MSTORE32, PSH, 3, HLT])).unwrap();
-    vm.run(&mut rt).unwrap();
-    vm.load(prog(&[PSH, 0, MLOAD32, HLT])).unwrap();
-    vm.run(&mut rt).unwrap();
-    assert_eq!(vm.engine().stack(), [0]);
+    Engine::load(&mut ctx, prog(&[PSH, 0, PSH, -1, MSTORE32, PSH, 3, HLT])).unwrap();
+    Engine::run(&mut ctx, &mut rt).unwrap();
+    Engine::load(&mut ctx, prog(&[PSH, 0, MLOAD32, HLT])).unwrap();
+    Engine::run(&mut ctx, &mut rt).unwrap();
+    assert_eq!(stack(&ctx), [0]);
 }
 
 #[test]
 fn call_memory_and_native() {
     #[rustfmt::skip]
-    let (res, vm, rt) = run(&[
+    let (res, ctx, rt) = run(&[
         PSH, 8, PSH, -2, MSTORE32,
         CALL, 8,
         HLT,
@@ -129,14 +137,14 @@ fn call_memory_and_native() {
         RET,
     ]);
     assert_eq!(res, Ok(Status::Halted));
-    assert_eq!(vm.engine().pc(), 8);
+    assert_eq!(ctx.pc, 8);
     assert_eq!(rt.0, [(RECORD, -2)]);
 }
 
 #[test]
 fn prog1_multiply_until_over_1000() {
     #[rustfmt::skip]
-    let (res, vm, _) = run(&[
+    let (res, ctx, _) = run(&[
         PSH, 0, PSH, 10, MSTORE32,
         PSH, 0, MLOAD32, PSH, 1000, GT, JNZ, 24,
         PSH, 0, PSH, 0, MLOAD32, PSH, 5, MUL, MSTORE32,
@@ -144,6 +152,6 @@ fn prog1_multiply_until_over_1000() {
         PSH, 0, MLOAD32, HLT,
     ]);
     assert_eq!(res, Ok(Status::Halted));
-    assert_eq!(vm.engine().pc(), 28);
-    assert_eq!(vm.engine().stack(), [1250]);
+    assert_eq!(ctx.pc, 28);
+    assert_eq!(stack(&ctx), [1250]);
 }

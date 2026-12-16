@@ -2,7 +2,7 @@ use std::thread;
 use std::time::Duration;
 
 use log::{error, info};
-use vm_core::{Engine, ErrorKind, Memory, Runtime, Status, Vm};
+use vm_core::{Context, Engine, ErrorKind, Memory, Runtime, Status};
 
 const STACK_LEN: usize = 256;
 const CALL_DEPTH: usize = 64;
@@ -19,7 +19,7 @@ impl Runtime for Linux {
         }
     }
 
-    fn invoke(&mut self, id: i32, _: &mut Engine) -> Result<(), ErrorKind> {
+    fn invoke(&mut self, id: i32, _: &mut Context) -> Result<(), ErrorKind> {
         Err(ErrorKind::BadNative(id))
     }
 }
@@ -28,10 +28,10 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let mut rt = Linux;
-    let mut vm = Vm::new(&mut rt);
+    let mut ctx = Engine::context(&mut rt);
 
     loop {
-        match vm.run(&mut rt) {
+        match Engine::run(&mut ctx, &mut rt) {
             Ok(Status::Waiting(ms)) => thread::sleep(Duration::from_millis(ms.into())),
             Ok(Status::Halted) => {
                 info!("halt");

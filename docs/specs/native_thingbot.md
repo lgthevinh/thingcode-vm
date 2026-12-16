@@ -1,6 +1,6 @@
 # ThingBot Native Specification
 
-ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for Act` are in `vm-esp32/src/natives.rs`, and reach the hardware through the `Act` methods in `vm-esp32/src/act.rs`. `Act` is the ThingBot runtime (see [vm.md](vm.md#runtime)), passed to every `Vm::run`.
+ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for Act` are in `vm-esp32/src/natives.rs`, and reach the hardware through the `Act` methods in `vm-esp32/src/act.rs`. `Act` is the ThingBot runtime (see [vm.md](vm.md#runtime)), passed to every `Engine::run`.
 
 ## Table of Contents
 

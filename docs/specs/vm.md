@@ -2,17 +2,17 @@
 
 Stack-based VM that runs Thingcode programs. It is split in three parts:
 
-- The **Engine** interprets the program.
+- The **Engine** interprets programs. It has no state: every call takes the context it runs.
+- A **Context** is one program's state: the program, registers and memory. One `Context` is one *instance*.
 - The **Runtime** is the board environment that natives act on, a trait each host implements.
-- The **Vm** ties a program and an engine together. One `Vm` is one *instance*: one program running on its own engine.
 
 The core crate `vm-core` is `no_std`, has no hardware dependencies, and is tested on the host. Each platform is a **host** crate that embeds it and provides the runtime and its natives, called with `INVOKE_NATIVE`: `vm-esp32` for ThingBot (ESP32-C3) and `vm-linux` for generic Linux. Opcode semantics are specified in [opcode.md](opcode.md).
 
 ## Table of Contents
 
 - [Architecture](#architecture)
-  - [Vm](#vm)
   - [Engine](#engine)
+  - [Context](#context)
   - [Runtime](#runtime)
   - [Host memory](#host-memory)
   - [Word](#word)
@@ -23,9 +23,9 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
   - [Linear memory](#linear-memory)
 - [Source layout](#source-layout)
 - [Lifecycle](#lifecycle)
-  - [Vm::new](#vmnew)
-  - [Vm::load](#vmload)
-  - [Vm::run](#vmrun)
+  - [Engine::context](#enginecontext)
+  - [Engine::load](#engineload)
+  - [Engine::run](#enginerun)
 - [Execution loop](#execution-loop)
 - [Dispatch](#dispatch)
 - [Natives](#natives)
@@ -39,50 +39,43 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
 ## Architecture
 
 ```
-Vm::new(&mut runtime) ──▶ runtime.allocate() ──▶ Memory<'static>
-Vm<'p> ──owns──▶ prog: &'p [u8], Engine<'static> ──holds──▶ Memory
+Engine::context(&mut runtime) ──▶ runtime.allocate() ──▶ Context { prog, registers, Memory<'static> }
 
-vm.run(&mut runtime) ──▶ engine.step(prog, runtime)
-                              └─ INVOKE_NATIVE id ──▶ runtime.invoke(id, &mut engine)
+Engine::run(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
+                                             └─ INVOKE_NATIVE id ──▶ runtime.invoke(id, &mut ctx)
 ```
-
-### Vm
-
-`Vm<'p>` (`vm-core/src/vm.rs`) is the instance. It holds the program and the engine, and exposes `new`, `load`, `run` and `engine`.
-
-```rust
-pub struct Vm<'p> {
-    prog: &'p [u8],
-    engine: Engine<'static>,
-    halted: bool,
-}
-```
-
-The runtime is not owned: `new` borrows it once to allocate the memory, and `run` borrows it for each call, so several instances can share one board later.
 
 ### Engine
 
-`Engine<'m>` (`vm-core/src/engine.rs`) is the interpreter and the execution state of one program. It holds the registers and the host memory: the operand stack, the call stack and linear memory. It executes one instruction per step. Natives reach it through `push`, `pop` and `mem`. It knows nothing about the board.
+`Engine` (`vm-core/src/engine.rs`) is the interpreter. It is a unit struct with no state: `context`, `load` and `run` drive a context, `step` executes one instruction, and `push`, `pop` and `mem` are the stack and memory access that natives use. It knows nothing about the board.
+
+Switching programs is calling `run` on a different context: there are no registers to save or restore.
+
+### Context
+
+`Context<'p>` (`vm-core/src/engine/program.rs`) is a plain struct with public fields, the state of one program:
 
 ```rust
-pub struct Engine<'m> {
-    pc: usize,                 // word index of the next instruction
-    sp: usize,                 // number of values on the operand stack
-    call_sp: usize,            // number of active calls
-    stack: &'m mut [i32],      // operand stack
-    call_stack: &'m mut [u32], // return addresses
-    mem: &'m mut [u8],         // linear memory
+pub struct Context<'p> {
+    pub prog: &'p [u8],           // the loaded program
+    pub pc: usize,                // word index of the next instruction
+    pub sp: usize,                // number of values on the operand stack
+    pub call_sp: usize,           // number of active calls
+    pub memory: Memory<'static>,  // operand stack, call stack and linear memory
+    pub halted: bool,
 }
 ```
 
+The runtime is not owned: `Engine::context` borrows it once to allocate the memory, and `run` borrows it for each call, so several contexts can share one board later.
+
 ### Runtime
 
-The runtime is the board environment that natives act on. `vm-core` defines it as a trait (`vm-core/src/runtime.rs`). The VM calls `allocate` once in `Vm::new` (see [Host memory](#host-memory)) and `invoke` for each native (see [Natives](#natives)):
+The runtime is the board environment that natives act on. `vm-core` defines it as a trait (`vm-core/src/runtime.rs`). The engine calls `allocate` once in `Engine::context` (see [Host memory](#host-memory)) and `invoke` for each native (see [Natives](#natives)):
 
 ```rust
 pub trait Runtime {
     fn allocate(&mut self) -> Memory<'static>;
-    fn invoke(&mut self, id: i32, engine: &mut Engine) -> Result<(), ErrorKind>;
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind>;
 }
 ```
 
@@ -97,7 +90,7 @@ The host creates the hardware, builds the runtime and passes `&mut runtime` to e
 
 ### Host memory
 
-`Vm::new` asks the runtime for the instance's memory with `Runtime::allocate`. `vm-core` never allocates itself, and the slice lengths are the instance's limits. `Memory` is defined in `vm-core/src/runtime/memory.rs`:
+`Engine::context` asks the runtime for the instance's memory with `Runtime::allocate`. `vm-core` never allocates itself, and the slice lengths are the instance's limits. `Memory` is defined in `vm-core/src/runtime/memory.rs`:
 
 ```rust
 pub struct Memory<'m> {
@@ -160,19 +153,20 @@ Held by the engine.
 - Natives get buffers from it as `ptr len` pairs, through `Engine::mem`:
 
   ```rust
-  pub fn mem(&mut self, ptr: i32, len: usize) -> Result<&mut [u8], ErrorKind>;
+  pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: usize) -> Result<&'c mut [u8], ErrorKind>;
   ```
 
   It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `ErrorKind::BadMem`.
 - Words are 32-bit little-endian, and addresses need no alignment.
-- **Cleared on load:** `Vm::load` sets every byte to `0`, so a program never sees the previous program's buffers.
+- **Cleared on load:** `Engine::load` sets every byte to `0`, so a program never sees the previous program's buffers.
 
 ## Source layout
 
 ```
 Cargo.toml             workspace: vm-core, vm-linux
 vm-core/
-  src/  lib.rs  vm.rs  engine.rs  runtime.rs  op.rs  error.rs
+  src/  lib.rs  engine.rs  runtime.rs  op.rs  error.rs
+        engine/   program.rs
         runtime/  define.rs  memory.rs
   tests/vm.rs
 vm-linux/
@@ -185,8 +179,8 @@ vm-esp32/              not in the workspace, built from its own directory
 | Module                     | Role                                                                     |
 |----------------------------|--------------------------------------------------------------------------|
 | `vm-core/src/lib.rs`       | Module declarations and the public API                                   |
-| `vm-core/src/vm.rs`        | `Vm` instance: `new`, `load`, `run`; `Status`                            |
-| `vm-core/src/engine.rs`    | `Engine` state, fetch/push/pop/mem, `step` with one `match` arm per opcode |
+| `vm-core/src/engine.rs`    | `Engine`: context/load/run, push/pop/mem, `step` with one `match` arm per opcode; `Status` |
+| `vm-core/src/engine/program.rs` | `Context`                                                         |
 | `vm-core/src/op.rs`        | Opcode constants                                                         |
 | `vm-core/src/runtime.rs`   | `Runtime` trait: `allocate`, `invoke`                                    |
 | `vm-core/src/runtime/define.rs` | Native id ranges                                                    |
@@ -205,11 +199,11 @@ vm-esp32/              not in the workspace, built from its own directory
 ## Lifecycle
 
 ```rust
-let mut vm = Vm::new(&mut runtime);
-vm.load(prog)?;
+let mut ctx = Engine::context(&mut runtime);
+Engine::load(&mut ctx, prog)?;
 
 loop {
-    match vm.run(&mut runtime) {
+    match Engine::run(&mut ctx, &mut runtime) {
         Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
         Ok(Status::Halted) => break,
         Err(e) => break, // e.kind at e.pc
@@ -217,28 +211,28 @@ loop {
 }
 ```
 
-### Vm::new
+### Engine::context
 
-`pub fn new(rt: &mut impl Runtime) -> Self`
+`pub fn context<'p>(rt: &mut impl Runtime) -> Context<'p>`
 
-Creates an instance on memory from `rt.allocate()` (see [Host memory](#host-memory)). Nothing is loaded yet, so `run` returns `Status::Halted`.
+Creates a context on memory from `rt.allocate()` (see [Host memory](#host-memory)). Nothing is loaded yet, so `run` returns `Status::Halted`.
 
-### Vm::load
+### Engine::load
 
-`pub fn load(&mut self, prog: &'p [u8]) -> Result<(), ErrorKind>`
+`pub fn load<'p>(ctx: &mut Context<'p>, prog: &'p [u8]) -> Result<(), ErrorKind>`
 
-Returns `ErrorKind::BadProgram` if the length is not a multiple of 4. Otherwise it sets the program and resets the engine with `Engine::reset`:
+Returns `ErrorKind::BadProgram` if the length is not a multiple of 4. Otherwise it sets the program and resets the context:
 
 - `pc`, `sp` and `call_sp` are `0`.
 - Every byte of `mem` is set to `0`. The stacks need no clearing, since `sp` and `call_sp` are `0`.
 
-The same `Vm` can load and run several programs one after another.
+The same context can load and run several programs one after another.
 
-### Vm::run
+### Engine::run
 
-`pub fn run(&mut self, rt: &mut impl Runtime) -> Result<Status, Error>`
+`pub fn run(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error>`
 
-Steps the engine until it halts, waits or faults:
+Steps the context until it halts, waits or faults:
 
 - `Ok(Status::Halted)`: the program executed `HLT`. Calling `run` again returns `Halted` at once.
 - `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `run` again to resume after the `WAIT`.
@@ -249,8 +243,8 @@ The engine never sleeps itself, so how to pause is up to the host. `vm-esp32` aw
 ## Execution loop
 
 ```
-Vm::run:
-    while not halted:
+Engine::run:
+    while not ctx.halted:
         Engine::step:
             op = word at pc, pc += 1
             match op
@@ -276,7 +270,7 @@ Board functions are added as natives instead (see [Natives](#natives)).
 
 ## Natives
 
-A native is a runtime function, reached through `Runtime::invoke`. `INVOKE_NATIVE id` checks that `id` is in `0 .. 0xFFFF`, then calls `runtime.invoke(id, engine)`; the runtime dispatches on `id` itself.
+A native is a runtime function, reached through `Runtime::invoke`. `INVOKE_NATIVE id` checks that `id` is in `0 .. 0xFFFF`, then calls `runtime.invoke(id, ctx)`; the runtime dispatches on `id` itself.
 
 A native pops its own arguments with `Engine::pop`, reaches buffers through `Engine::mem`, and reaches hardware through the runtime. On a runtime failure it logs the cause and returns `ErrorKind::NativeFailed`. A runtime returns `ErrorKind::BadNative(id)` for an id it does not provide. Either error halts the instance.
 
@@ -291,7 +285,7 @@ On ThingBot, `impl Runtime for Act` in `vm-esp32/src/natives.rs` matches the ids
 Adding a specific native to a host:
 
 1. Add its id constant after the last one.
-2. Write `fn <name>(e: &mut Engine, rt: &mut <Runtime type>) -> Result<(), ErrorKind>`.
+2. Write `fn <name>(ctx: &mut Context, rt: &mut <Runtime type>) -> Result<(), ErrorKind>`.
 3. Add its arm to the `match` in the host's `Runtime::invoke`.
 4. Document it in the host's native spec, e.g. [native_thingbot.md](native_thingbot.md).
 
@@ -318,7 +312,7 @@ There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `Co
 
 ### VM footprint
 
-`Vm` itself is a few words: the program slice, three registers and three memory slices. With the default host sizes, the host memory of one instance is 5.25 KB:
+`Context` itself is a few words: the program slice, three registers, three memory slices and `halted`. With the default host sizes, the host memory of one instance is 5.25 KB:
 
 | Part         | Size   |
 |--------------|-------:|
@@ -328,11 +322,11 @@ There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `Co
 
 ## Errors and halting
 
-`Vm::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors.
+`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors.
 
 | `ErrorKind`          | Raised by                                       |
 |----------------------|-------------------------------------------------|
-| `BadProgram`         | `Vm::load`, length not a multiple of 4          |
+| `BadProgram`         | `Engine::load`, length not a multiple of 4      |
 | `BadOpcode(op)`      | `Engine::step`, unknown opcode                  |
 | `PcOutOfRange`       | Fetch past the end, or a negative jump/call target |
 | `StackOverflow`      | Any push onto a full operand stack              |

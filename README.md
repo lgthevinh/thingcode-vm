@@ -13,7 +13,7 @@ A small stack-based virtual machine for ThingBot that runs Thingcode programs, w
 
 | Doc                                                           | Covers                                                                    |
 |---------------------------------------------------------------|---------------------------------------------------------------------------|
-| [VM spec](docs/specs/vm.md)                                   | Vm / Engine / Runtime split, lifecycle, dispatch, natives, memory, errors |
+| [VM spec](docs/specs/vm.md)                                   | Engine / Context / Runtime split, lifecycle, dispatch, natives, memory, errors |
 | [Opcode spec](docs/specs/opcode.md)                           | Thingcode opcodes: operand, stack effect, behaviour, errors               |
 | [Common native spec](docs/specs/native_common.md)             | Native id ranges, modules, module registry, core natives                  |
 | [Connectivity native spec](docs/specs/native_connectivity.md) | Draft TCP, UDP and BLE natives                                            |
