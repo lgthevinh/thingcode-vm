@@ -46,10 +46,10 @@ No native blocks. A native that cannot complete yet returns `ERR_AGAIN`, or a st
 
 ```
 // wait until a TCP connection is up
-PSH, ip, PSH, port, INVOKE_NATIVE, TCP_CONNECT, GSTORE, 0,
+PSH, 0, PSH, ip, PSH, port, INVOKE_NATIVE, TCP_CONNECT, MSTORE32,   // handle at mem[0..4]
 loop:
   PSH, 50, WAIT,
-  GLOAD, 0, INVOKE_NATIVE, TCP_STATUS,
+  PSH, 0, MLOAD32, INVOKE_NATIVE, TCP_STATUS,
   PSH, TCP_CONNECTING, EQ, JNZ, loop
 ```
 
@@ -66,7 +66,7 @@ Handles have one of two owners:
 
 Data is passed as a `ptr len` pair: a byte range `ptr .. ptr + len - 1` in the engine's linear memory. A native reads from it or writes into it. Strings, such as a BLE device name, are UTF-8 bytes in a buffer with no terminator.
 
-Linear memory is `MEM_LEN` (4096) bytes, cleared on every `Vm::load` (see [vm.md](vm.md#linear-memory)). A program fills it with `MSTORE8` / `MSTORE32` (see [opcode.md](opcode.md#memory)), including constants such as names and UUIDs. An out-of-range `ptr len` halts the VM.
+Linear memory is sized by the host, cleared on every `Vm::load` (see [vm.md](vm.md#linear-memory)). A program fills it with `MSTORE8` / `MSTORE32` (see [opcode.md](opcode.md#memory)), including constants such as names and UUIDs. An out-of-range `ptr len` halts the VM.
 
 ### Addresses
 

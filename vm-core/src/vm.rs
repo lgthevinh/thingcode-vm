@@ -1,35 +1,28 @@
-use crate::engine::{Engine, Step};
+use crate::engine::Engine;
 use crate::error::{Error, ErrorKind};
-use crate::native::Natives;
+use crate::runtime::Runtime;
 
-/// How `Vm::run` stopped without a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// Stopped by `HLT`, or nothing loaded.
     Halted,
-    /// Paused by `WAIT` for the given ms, the next `run` resumes.
     Waiting(u32),
 }
 
-/// One loaded program running on its own engine against a borrowed runtime.
-pub struct Vm<'p, R: 'static> {
+pub struct Vm<'p> {
     prog: &'p [u8],
-    natives: Natives<R>,
-    engine: Engine,
+    engine: Engine<'static>,
     halted: bool,
 }
 
-impl<'p, R> Vm<'p, R> {
-    pub const fn new(natives: Natives<R>) -> Self {
+impl<'p> Vm<'p> {
+    pub fn new(rt: &mut impl Runtime) -> Self {
         Self {
             prog: &[],
-            natives,
-            engine: Engine::new(),
+            engine: Engine::new(rt.allocate()),
             halted: true,
         }
     }
 
-    /// Loads a program of little-endian `i32` words and clears the engine.
     pub fn load(&mut self, prog: &'p [u8]) -> Result<(), ErrorKind> {
         if !prog.len().is_multiple_of(4) {
             return Err(ErrorKind::BadProgram);
@@ -41,14 +34,13 @@ impl<'p, R> Vm<'p, R> {
         Ok(())
     }
 
-    /// Runs until the program halts, waits or faults. A fault also halts it.
-    pub fn run(&mut self, rt: &mut R) -> Result<Status, Error> {
+    pub fn run(&mut self, rt: &mut impl Runtime) -> Result<Status, Error> {
         while !self.halted {
             let pc = self.engine.pc();
-            match self.engine.step(self.prog, &self.natives, rt) {
-                Ok(Step::Continue) => {}
-                Ok(Step::Wait(ms)) => return Ok(Status::Waiting(ms)),
-                Ok(Step::Halt) => self.halted = true,
+            match self.engine.step(self.prog, rt) {
+                Ok(None) => {}
+                Ok(Some(Status::Halted)) => self.halted = true,
+                Ok(Some(waiting)) => return Ok(waiting),
                 Err(kind) => {
                     self.halted = true;
                     return Err(Error { pc, kind });
@@ -59,7 +51,7 @@ impl<'p, R> Vm<'p, R> {
         Ok(Status::Halted)
     }
 
-    pub fn engine(&self) -> &Engine {
+    pub fn engine(&self) -> &Engine<'static> {
         &self.engine
     }
 }

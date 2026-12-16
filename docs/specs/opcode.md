@@ -14,8 +14,6 @@ Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-
   - [ADD](#add), [SUB](#sub), [MUL](#mul), [DIV](#div), [MOD](#mod)
 - [Comparison](#comparison)
   - [GT](#gt), [GTE](#gte), [LT](#lt), [LTE](#lte), [EQ](#eq), [NEQ](#neq)
-- [Globals](#globals)
-  - [GLOAD](#gload), [GSTORE](#gstore)
 - [Branching](#branching)
   - [JMP](#jmp), [JNZ](#jnz)
 - [Calls](#calls)
@@ -32,41 +30,37 @@ Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-
 - Stack effect notation: `( before -- after )`, top of stack on the right.
 - For binary operators, `a` is the value pushed first and `b` is the value pushed last (top of stack).
 - Comparison results are `1` (true) or `0` (false).
-- `GLOBAL_SLOTS` is the number of global slots; valid global indices are `0 .. GLOBAL_SLOTS - 1`.
-- `CALL_DEPTH` is the maximum number of nested calls.
-- `MEM_LEN` is the size of linear memory in bytes; valid addresses are `0 .. MEM_LEN - 1`.
-- New opcodes are only appended: an existing value never changes, so compiled programs stay valid.
+- The limits come from the memory the host gives the instance (see [vm.md](vm.md#host-memory)): `stack.len()` operand stack slots, `call_stack.len()` nested calls, and `mem.len()` bytes of linear memory, with valid addresses `0 .. mem.len() - 1`.
+- From the first loader release, new opcodes are only appended: an existing value never changes, so compiled programs stay valid. Until then values may be renumbered.
 
 ## Opcode Summary
 
-| Value | Mnemonic        | Category   | Operand     | Stack effect         |
-|------:|-----------------|------------|-------------|----------------------|
-| 0     | `HLT`           | Control    | -           | `( -- )`             |
-| 1     | `PSH`           | Stack      | `value`     | `( -- value )`       |
-| 2     | `ADD`           | Arithmetic | -           | `( a b -- a+b )`     |
-| 3     | `SUB`           | Arithmetic | -           | `( a b -- a-b )`     |
-| 4     | `MUL`           | Arithmetic | -           | `( a b -- a*b )`     |
-| 5     | `DIV`           | Arithmetic | -           | `( a b -- a/b )`     |
-| 6     | `MOD`           | Arithmetic | -           | `( a b -- a%b )`     |
-| 7     | `GLOAD`         | Globals    | `idx`       | `( -- global[idx] )` |
-| 8     | `GSTORE`        | Globals    | `idx`       | `( v -- )`           |
-| 9     | `JMP`           | Branching  | `target_pc` | `( -- )`             |
-| 10    | `JNZ`           | Branching  | `target_pc` | `( cond -- )`        |
-| 11    | `GT`            | Comparison | -           | `( a b -- a>b )`     |
-| 12    | `GTE`           | Comparison | -           | `( a b -- a>=b )`    |
-| 13    | `LT`            | Comparison | -           | `( a b -- a<b )`     |
-| 14    | `LTE`           | Comparison | -           | `( a b -- a<=b )`    |
-| 15    | `EQ`            | Comparison | -           | `( a b -- a==b )`    |
-| 16    | `NEQ`           | Comparison | -           | `( a b -- a!=b )`    |
-| 17    | `CALL`          | Calls      | `target_pc` | `( -- )`             |
-| 18    | `RET`           | Calls      | -           | `( -- )`             |
-| 19    | `WAIT`          | Timing     | -           | `( ms -- )`          |
-| 20    | `INVOKE_STATIC` | Calls      | -           | -                    |
-| 21    | `INVOKE_NATIVE` | Calls      | `id`        | `( args -- )`        |
-| 22    | `MLOAD8`        | Memory     | -           | `( addr -- byte )`   |
-| 23    | `MSTORE8`       | Memory     | -           | `( addr byte -- )`   |
-| 24    | `MLOAD32`       | Memory     | -           | `( addr -- word )`   |
-| 25    | `MSTORE32`      | Memory     | -           | `( addr word -- )`   |
+| Value | Mnemonic        | Category   | Operand     | Stack effect       |
+|------:|-----------------|------------|-------------|--------------------|
+| 0     | `HLT`           | Control    | -           | `( -- )`           |
+| 1     | `PSH`           | Stack      | `value`     | `( -- value )`     |
+| 2     | `ADD`           | Arithmetic | -           | `( a b -- a+b )`   |
+| 3     | `SUB`           | Arithmetic | -           | `( a b -- a-b )`   |
+| 4     | `MUL`           | Arithmetic | -           | `( a b -- a*b )`   |
+| 5     | `DIV`           | Arithmetic | -           | `( a b -- a/b )`   |
+| 6     | `MOD`           | Arithmetic | -           | `( a b -- a%b )`   |
+| 7     | `JMP`           | Branching  | `target_pc` | `( -- )`           |
+| 8     | `JNZ`           | Branching  | `target_pc` | `( cond -- )`      |
+| 9     | `GT`            | Comparison | -           | `( a b -- a>b )`   |
+| 10    | `GTE`           | Comparison | -           | `( a b -- a>=b )`  |
+| 11    | `LT`            | Comparison | -           | `( a b -- a<b )`   |
+| 12    | `LTE`           | Comparison | -           | `( a b -- a<=b )`  |
+| 13    | `EQ`            | Comparison | -           | `( a b -- a==b )`  |
+| 14    | `NEQ`           | Comparison | -           | `( a b -- a!=b )`  |
+| 15    | `CALL`          | Calls      | `target_pc` | `( -- )`           |
+| 16    | `RET`           | Calls      | -           | `( -- )`           |
+| 17    | `WAIT`          | Timing     | -           | `( ms -- )`        |
+| 18    | `INVOKE_STATIC` | Calls      | -           | -                  |
+| 19    | `INVOKE_NATIVE` | Calls      | `id`        | `( args -- )`      |
+| 20    | `MLOAD8`        | Memory     | -           | `( addr -- byte )` |
+| 21    | `MSTORE8`       | Memory     | -           | `( addr byte -- )` |
+| 22    | `MLOAD32`       | Memory     | -           | `( addr -- word )` |
+| 23    | `MSTORE32`      | Memory     | -           | `( addr word -- )` |
 
 ## Control
 
@@ -144,24 +138,6 @@ Pop `b`, then `a`, push `1` if the relation holds, else `0`.
 
 - Stack effect: `( a b -- a!=b )`
 
-## Globals
-
-### GLOAD
-
-Pushes the value of a global slot onto the stack.
-
-- Operand: `idx`
-- Stack effect: `( -- global[idx] )`
-- Error: `idx` out of range halts the VM.
-
-### GSTORE
-
-Pops the top of the stack into a global slot.
-
-- Operand: `idx`
-- Stack effect: `( v -- )`
-- Error: `idx` out of range halts the VM.
-
 ## Branching
 
 ### JMP
@@ -184,7 +160,7 @@ Conditional jump. The condition is always popped, so loops do not grow the stack
 
 ## Calls
 
-Return addresses are kept on a separate call stack, up to `CALL_DEPTH` deep. The operand stack and globals are shared between caller and callee: values pushed before `CALL` are visible to the callee, values left on the stack before `RET` are visible to the caller, and a callee writing `global[idx]` overwrites the caller's value.
+Return addresses are kept on a separate call stack, up to `call_stack.len()` deep. The operand stack and linear memory are shared between caller and callee: values pushed before `CALL` are visible to the callee, values left on the stack before `RET` are visible to the caller, and a callee writing memory overwrites the caller's values.
 
 ### CALL
 
@@ -193,7 +169,7 @@ Calls a subroutine.
 - Operand: `target_pc`
 - Stack effect: `( -- )`
 - Pushes the address of the next instruction onto the call stack, then sets `pc = target_pc`.
-- Error: calling when the call stack already holds `CALL_DEPTH` entries, or a negative `target_pc`, halts the VM.
+- Error: calling when the call stack is full, or a negative `target_pc`, halts the VM.
 
 ### RET
 
@@ -212,12 +188,12 @@ Reserved, not implemented yet.
 
 ### INVOKE_NATIVE
 
-Calls a runtime function from the native tables passed to `Vm::new`.
+Calls a runtime function through `Runtime::invoke` of the runtime passed to `Vm::run`.
 
 - Operand: `id`, a 16-bit native id. `0x0000 .. 0x7FFF` are common natives, the same on every runtime that provides them; `0x8000 .. 0xFFFF` are specific to one runtime (see [native_common.md](native_common.md#id-ranges)).
 - Stack effect: `( args -- )`, depends on the native; each native pops its own arguments
 - Does not touch the call stack.
-- Error: `id` outside `0 .. 0xFFFF` or past the end of its table halts the VM.
+- Error: `id` outside `0 .. 0xFFFF`, or not provided by the runtime, halts the VM.
 - Errors raised by the native itself are listed in [native_thingbot.md](native_thingbot.md#errors) for ThingBot.
 
 ## Timing
@@ -234,11 +210,12 @@ Pauses the program.
 
 ## Memory
 
-Linear memory is a byte array of `MEM_LEN` (4096) bytes in the engine, cleared to zero by `Vm::load` (see [vm.md](vm.md#linear-memory)). Natives read and write buffers in it as `ptr len` pairs.
+Linear memory is a byte array given by the host, cleared to zero by `Vm::load` (see [vm.md](vm.md#linear-memory)). Programs keep their variables in it, and natives read and write buffers in it as `ptr len` pairs.
 
 - Words are 32-bit little-endian: the low byte is at the lowest address.
 - Addresses need no alignment.
-- Every access is bounds-checked. An access that does not fit in `0 .. MEM_LEN - 1` halts the VM.
+- Every access is bounds-checked. An access that does not fit in `0 .. mem.len() - 1` halts the VM.
+- `MSTORE8` / `MSTORE32` pop the value, then the address, so a program pushes the address before computing the value.
 
 ### MLOAD8
 
@@ -247,7 +224,7 @@ Pushes one byte from memory.
 - Operand: none
 - Stack effect: `( addr -- byte )`
 - `byte` is `0 .. 255`.
-- Error: `addr` outside `0 .. MEM_LEN - 1` halts the VM.
+- Error: `addr` outside `0 .. mem.len() - 1` halts the VM.
 
 ### MSTORE8
 
@@ -256,7 +233,7 @@ Stores one byte into memory.
 - Operand: none
 - Stack effect: `( addr byte -- )`
 - Stores the low 8 bits of `byte`; the higher bits are ignored.
-- Error: `addr` outside `0 .. MEM_LEN - 1` halts the VM.
+- Error: `addr` outside `0 .. mem.len() - 1` halts the VM.
 
 ### MLOAD32
 
@@ -265,7 +242,7 @@ Pushes one word from memory.
 - Operand: none
 - Stack effect: `( addr -- word )`
 - Reads the 4 bytes `addr .. addr + 3` as a signed 32-bit word.
-- Error: `addr` outside `0 .. MEM_LEN - 4` halts the VM.
+- Error: `addr` outside `0 .. mem.len() - 4` halts the VM.
 
 ### MSTORE32
 
@@ -274,7 +251,7 @@ Stores one word into memory.
 - Operand: none
 - Stack effect: `( addr word -- )`
 - Writes the 4 bytes `addr .. addr + 3`.
-- Error: `addr` outside `0 .. MEM_LEN - 4` halts the VM.
+- Error: `addr` outside `0 .. mem.len() - 4` halts the VM.
 
 ## Errors
 
@@ -285,13 +262,12 @@ A fault halts the VM: `Vm::run` returns `Err(Error { pc, kind })`, where `pc` is
 | `BadProgram`         | `Vm::load` with a length that is not a multiple of 4 bytes    |
 | `BadOpcode(op)`      | Opcode value with no meaning                                  |
 | `PcOutOfRange`       | Fetch past the end of the program, or a negative jump target  |
-| `StackOverflow`      | Push onto a full operand stack (`STACK_LEN` values)           |
+| `StackOverflow`      | Push onto a full operand stack                                |
 | `StackUnderflow`     | Pop from an empty operand stack                               |
-| `BadGlobal(idx)`     | `GLOAD` / `GSTORE` with `idx` outside `0 .. GLOBAL_SLOTS - 1` |
 | `DivByZero`          | `DIV` / `MOD` with `b == 0`                                   |
-| `CallOverflow`       | `CALL` with `CALL_DEPTH` calls already active                 |
+| `CallOverflow`       | `CALL` with the call stack full                               |
 | `CallUnderflow`      | `RET` with no active call                                     |
 | `NotImplemented`     | `INVOKE_STATIC`                                               |
-| `BadNative(id)`      | `INVOKE_NATIVE` with `id` not in the native tables            |
-| `BadMem { ptr, len }`| `MLOAD*` / `MSTORE*` outside `0 .. MEM_LEN - 1`               |
+| `BadNative(id)`      | `INVOKE_NATIVE` with `id` the runtime does not provide        |
+| `BadMem { ptr, len }`| `MLOAD*` / `MSTORE*` outside `0 .. mem.len() - 1`             |
 | `NativeFailed`       | A native whose runtime call failed                            |

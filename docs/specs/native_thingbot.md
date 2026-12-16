@@ -1,6 +1,6 @@
 # ThingBot Native Specification
 
-ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and the `NATIVES` table are defined in `vm-esp32/src/natives.rs`, and reach the hardware through the `Act` methods in `vm-esp32/src/act.rs`, which is the ThingBot runtime (see [vm.md](vm.md#runtime)). `main` passes the tables with `Vm::new(NATIVES)`.
+ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for Act` are in `vm-esp32/src/natives.rs`, and reach the hardware through the `Act` methods in `vm-esp32/src/act.rs`. `Act` is the ThingBot runtime (see [vm.md](vm.md#runtime)), passed to every `Vm::run`.
 
 ## Table of Contents
 
@@ -102,7 +102,7 @@ Sets the brightness of an LED.
 
 ## Errors
 
-Natives follow the halting behavior in [opcode.md](opcode.md#errors). A native logs the cause and returns `NativeFailed` when its `Act` call fails. A native id outside the table is rejected by `INVOKE_NATIVE` before any native runs:
+Natives follow the halting behavior in [opcode.md](opcode.md#errors). A native logs the cause and returns `NativeFailed` when its `Act` call fails. An id `Act` does not provide returns `BadNative`:
 
 | Condition       | Trigger                                                    |
 |-----------------|------------------------------------------------------------|

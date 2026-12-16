@@ -33,7 +33,7 @@ Requires stable Rust.
 
 ```sh
 cargo test                # vm-core tests
-cargo run -p vm-linux     # run the built-in program on Linux
+cargo run -p vm-linux     # Linux host, loads no program until the loader exists
 ```
 
 The ESP32-C3 host is built from its own directory and needs [espflash](https://github.com/esp-rs/espflash):

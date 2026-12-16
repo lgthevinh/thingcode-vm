@@ -1,6 +1,6 @@
 # Common Native Specification
 
-Natives with the same id and behaviour on every runtime, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). Runtime-specific natives are specified per runtime, e.g. [native_thingbot.md](native_thingbot.md) for ThingBot. How natives are registered and looked up is described in [vm.md](vm.md#natives).
+Natives with the same id and behaviour on every runtime, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). Runtime-specific natives are specified per runtime, e.g. [native_thingbot.md](native_thingbot.md) for ThingBot. How a runtime provides natives is described in [vm.md](vm.md#natives).
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ The common half is divided by category:
 | `0x1000 .. 0x1FFF` | Connectivity | `0x10 .. 0x1F` | Runtimes with the hardware, optional |
 | `0x2000 .. 0x7FFF` | Unassigned   | `0x20 .. 0x7F` | -                                    |
 
-`NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are defined in `vm-core/src/native.rs`.
+`NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are defined in `vm-core/src/runtime/define.rs`.
 
 - A program that uses only core natives runs on any runtime.
 - Specific ids are not unique across runtimes: `0x8000` on one runtime and `0x8000` on another can be different functions. Nothing checks which runtime a program was written for yet.
@@ -44,7 +44,7 @@ native id = module id << 8 | index
 - Each module defines what its natives push. The result convention of the connectivity modules applies to those modules only.
 - Modules only grow: an existing id never changes its number or behaviour, and new natives take the next free index. A breaking change gets a new module id.
 
-The current lookup indexes the common table directly by id, so registering a module at `0x1000` would need a table of at least `0x1000` entries. Lookup by module id is needed before a runtime registers a connectivity module.
+Each runtime dispatches ids in its own `Runtime::invoke`, so a module is added by matching its id range there.
 
 ## Module registry
 
@@ -56,9 +56,9 @@ The current lookup indexes the common table directly by id, so registering a mod
 
 ## Core
 
-No core natives yet. Every host registers an empty common table.
+No core natives yet.
 
 ## Adding a common native
 
 1. Agree on its id, stack effect and behaviour for all runtimes. Add it to its module's spec at the next free index, or register a new module in [Module registry](#module-registry).
-2. Implement it in every runtime that provides the module. On ThingBot, add it to `common` in `NATIVES` in `vm-esp32/src/natives.rs`.
+2. Implement it in every runtime that provides the module. On ThingBot, add its arm to `Runtime::invoke` in `vm-esp32/src/natives.rs`.
