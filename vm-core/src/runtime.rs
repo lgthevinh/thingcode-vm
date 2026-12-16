@@ -7,7 +7,7 @@ pub use define::{
 };
 pub use memory::Memory;
 
-use crate::error::ErrorKind;
+use crate::engine::ErrorKind;
 use crate::program::Context;
 
 pub trait Runtime {

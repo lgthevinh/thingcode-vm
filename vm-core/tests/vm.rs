@@ -1,7 +1,7 @@
 use vm_core::op::*;
 use vm_core::{
-    Config, Context, Engine, Error, ErrorKind, ErrorKind::*, Image, MAGIC, Memory, NATIVE_SPECIFIC_BASE, Runtime,
-    Status, TARGET_ANY, VERSION,
+    Config, Context, Engine, Error, ErrorKind, ErrorKind::*, Image, ImageError, LoadError, Loader, MAGIC, Memory,
+    NATIVE_SPECIFIC_BASE, Runtime, Status, TARGET_ANY, VERSION, read_image,
 };
 
 fn image(target: u16, mem_len: u32, words: &[i32], data: &[u8]) -> Vec<u8> {
@@ -155,19 +155,60 @@ fn parse_rejects_bad_images() {
         bytes[at] = byte;
         bytes
     };
-    let cases: [(Vec<u8>, ErrorKind); 6] = [
-        (ok[..10].to_vec(), BadImage),
-        (with(0, b'X'), BadImage),
-        (with(4, 2), BadVersion(2)),
-        (with(12, 3), BadImage),
-        ([&ok[..], &[0]].concat(), BadImage),
-        (image(TARGET_ANY, 1, &[HLT], &[1, 2]), BadImage),
+    let cases: [(Vec<u8>, ImageError); 6] = [
+        (ok[..10].to_vec(), ImageError::BadImage),
+        (with(0, b'X'), ImageError::BadImage),
+        (with(4, 2), ImageError::BadVersion(2)),
+        (with(12, 3), ImageError::BadImage),
+        ([&ok[..], &[0]].concat(), ImageError::BadImage),
+        (image(TARGET_ANY, 1, &[HLT], &[1, 2]), ImageError::BadImage),
     ];
 
     assert!(Image::parse(&ok).is_ok());
+    assert_eq!(Image::len(ok.first_chunk().unwrap()), Ok(ok.len()));
     for (bytes, kind) in cases {
         assert_eq!(Image::parse(&bytes).err(), Some(kind), "{bytes:?}");
     }
+}
+
+struct Flash(Vec<u8>);
+
+impl Loader for Flash {
+    type Error = &'static str;
+
+    fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), Self::Error> {
+        let src = self
+            .0
+            .get(offset as usize..)
+            .and_then(|s| s.get(..buf.len()))
+            .ok_or("out of bounds")?;
+        buf.copy_from_slice(src);
+        Ok(())
+    }
+}
+
+#[test]
+fn read_image_reads_only_the_image() {
+    let bytes = image(TARGET_ANY, 4, &[HLT], &[1]);
+    // a partition is larger than its image, and erased flash reads as 0xFF
+    let mut flash = Flash([&bytes[..], &[0xFF; 32]].concat());
+    let mut buf = [0; 64];
+    assert_eq!(read_image(&mut flash, &mut buf), Ok(&bytes[..]));
+
+    let mut small = [0; 8];
+    let need = bytes.len();
+    assert_eq!(
+        read_image(&mut flash, &mut small),
+        Err(LoadError::Image(ImageError::TooLarge { need, have: 8 }))
+    );
+    assert_eq!(
+        read_image(&mut Flash(vec![0xFF; 32]), &mut buf),
+        Err(LoadError::Image(ImageError::BadImage))
+    );
+    assert_eq!(
+        read_image(&mut Flash(vec![]), &mut buf),
+        Err(LoadError::Loader("out of bounds"))
+    );
 }
 
 #[test]
@@ -180,11 +221,11 @@ fn load_checks_target_and_memory_then_copies_data() {
 
     assert_eq!(
         load(&mut ctx, &rt, image(TARGET + 1, 4, &[HLT], &[])),
-        Err(WrongTarget(TARGET + 1))
+        Err(ImageError::WrongTarget(TARGET + 1))
     );
     assert_eq!(
         load(&mut ctx, &rt, image(TARGET, MEM_LEN as u32 + 1, &[HLT], &[])),
-        Err(MemTooSmall {
+        Err(ImageError::MemTooSmall {
             need: MEM_LEN as u32 + 1,
             have: MEM_LEN
         })

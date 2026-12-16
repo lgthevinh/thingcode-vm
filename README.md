@@ -43,7 +43,8 @@ The ESP32-C3 host is built from its own directory and needs [espflash](https://g
 rustup target add riscv32imc-unknown-none-elf
 cargo install espflash --locked
 cd vm-thingbot
-cargo run --release       # build, flash and monitor
+cargo run --release                     # build, flash firmware and partition table, monitor
+espflash write-bin 0x110000 prog.tcb    # write a program image, no rebuild
 ```
 
 ## License

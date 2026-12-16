@@ -134,7 +134,7 @@ ADD,      // word 4
 HLT,      // word 5
 ```
 
-`vm-linux` loads an image file named on its command line. `vm-thingbot` loads no program yet, so `run` returns `Halted` at once.
+`vm-linux` loads an image file named on its command line. `vm-thingbot` loads the image in its `thingcode` flash partition at boot (see [image.md](image.md#flash-partition)).
 
 ### Registers
 
@@ -175,16 +175,16 @@ Held by the engine.
 ```
 Cargo.toml             workspace: vm-core, vm-linux
 vm-core/
-  src/  lib.rs  engine.rs  program.rs  runtime.rs  op.rs  error.rs
-        engine/   config.rs
-        program/  context.rs  image.rs
+  src/  lib.rs  engine.rs  program.rs  runtime.rs  op.rs
+        engine/   config.rs  error.rs
+        program/  context.rs  error.rs  image.rs  loader.rs
         runtime/  define.rs  memory.rs
   tests/vm.rs
 vm-linux/
   src/  main.rs  runtime.rs
 vm-thingbot/           not in the workspace, built from its own directory
   .cargo/config.toml   riscv32imc-unknown-none-elf, espflash runner
-  src/  main.rs  runtime.rs  thingbot.rs
+  src/  main.rs  program.rs  runtime.rs  thingbot.rs
         thingbot/  actuator.rs
 ```
 
@@ -195,16 +195,19 @@ vm-thingbot/           not in the workspace, built from its own directory
 | `vm-core/src/engine/config.rs`         | `Config`: `instr_slice`                                                            |
 | `vm-core/src/program/context.rs`       | `Context` and `Context::new`                                                       |
 | `vm-core/src/program/image.rs`         | `Image`, `Image::parse`: the program image format                                  |
+| `vm-core/src/program/loader.rs`        | `Loader`, `read_image`: reading an image from storage into RAM                     |
+| `vm-core/src/program/error.rs`         | `ImageError`, `LoadError`                                                          |
 | `vm-core/src/op.rs`                    | Opcode constants                                                                   |
 | `vm-core/src/runtime.rs`               | `Runtime` trait: `allocate`, `invoke`                                              |
 | `vm-core/src/runtime/define.rs`        | Native id ranges                                                                   |
 | `vm-core/src/runtime/memory.rs`        | `Memory`                                                                           |
-| `vm-core/src/error.rs`                 | `Error`, `ErrorKind`                                                               |
+| `vm-core/src/engine/error.rs`          | `Error`, `ErrorKind`                                                               |
 | `vm-core/tests/vm.rs`                  | Fault, wait, load and end-to-end program tests                                     |
 | `vm-linux/src/main.rs`                 | Linux host: run loop, `WAIT` with `thread::sleep`                                  |
 | `vm-linux/src/runtime.rs`              | `LinuxRuntime`: memory with `vec!`, no natives                                     |
 | `vm-thingbot/src/main.rs`              | ThingBot host: esp-hal and embassy setup, async run loop                           |
 | `vm-thingbot/src/runtime.rs`           | `ThingbotRuntime`: native ids mapped onto the board, VM memory statics             |
+| `vm-thingbot/src/program.rs`           | The `thingcode` flash partition: `Loader` for it, read at boot                     |
 | `vm-thingbot/src/thingbot.rs`          | `Thingbot`: the board, its devices and pin wiring (I2C0 on GPIO8/9)                |
 | `vm-thingbot/src/thingbot/actuator.rs` | `Actuator`: motors, servos, LEDs and buzzer on the PCA9685                         |
 
@@ -243,7 +246,7 @@ Creates an engine with the given settings (see [Engine](#engine)). One engine ca
 
 ### Engine::load
 
-`pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, rt: &R, image: &Image<'p>) -> Result<(), ErrorKind>`
+`pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, rt: &R, image: &Image<'p>) -> Result<(), ImageError>`
 
 Loads a parsed image (see [image.md](image.md)). It returns `WrongTarget` if the image is for another runtime and `MemTooSmall` if it needs more memory than the context has; the context is then unchanged. Otherwise it resets the context:
 
@@ -328,14 +331,14 @@ Single-core 32-bit RISC-V at up to 160 MHz, with 400 KB of on-chip SRAM (16 KB o
 
 | Section                    | Size      | Where |
 |----------------------------|----------:|-------|
-| `.text` (code)             | 45,262 B  | Flash |
-| `.rodata`                  | 15,940 B  | Flash |
-| `.rwtext` (RAM code)       | 3,592 B   | SRAM  |
-| `.data`                    | 2,272 B   | SRAM  |
-| `.bss`                     | 6,032 B   | SRAM  |
-| Stack (rest of DRAM)       | 306,680 B | SRAM  |
+| `.text` (code)             | 54,406 B  | Flash |
+| `.rodata`                  | 17,608 B  | Flash |
+| `.rwtext` (RAM code)       | 3,668 B   | SRAM  |
+| `.data`                    | 2,728 B   | SRAM  |
+| `.bss`                     | 22,432 B  | SRAM  |
+| Stack (rest of DRAM)       | 289,744 B | SRAM  |
 
-There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `ConstStaticCell` arrays, so it lives in `.bss` without being copied through the stack.
+There is no heap: `esp-alloc` is not used. The VM memory and the 16 KB program image buffer are zero-initialized `ConstStaticCell` arrays, so they live in `.bss` without being copied through the stack.
 
 ### VM footprint
 
@@ -349,12 +352,10 @@ There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `Co
 
 ## Errors and halting
 
-`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors. `Error` and `ErrorKind` implement `Display` (`division by zero at pc 4`), so every host reports the same messages.
+`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors. `Error` and `ErrorKind` implement `Display` (`division by zero at pc 4`), so every host reports the same messages. Errors from loading an image are `ImageError`, not `ErrorKind` (see [image.md](image.md#errors)).
 
 | `ErrorKind`          | Raised by                                       |
 |----------------------|-------------------------------------------------|
-| `BadImage`, `BadVersion` | `Image::parse` (see [image.md](image.md#errors)) |
-| `WrongTarget`, `MemTooSmall` | `Engine::load` (see [image.md](image.md#errors)) |
 | `BadOpcode(op)`      | `Engine::step`, unknown opcode                  |
 | `PcOutOfRange`       | Fetch past the end, or a negative jump/call target |
 | `StackOverflow`      | Any push onto a full operand stack              |

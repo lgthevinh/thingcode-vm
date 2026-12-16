@@ -7,6 +7,8 @@ A program image is the file a host loads into a `Context`: a fixed header, the T
 - [Layout](#layout)
 - [Targets](#targets)
 - [Loading](#loading)
+  - [Reading from storage](#reading-from-storage)
+  - [Flash partition](#flash-partition)
 - [Errors](#errors)
 - [Versions](#versions)
 
@@ -49,11 +51,33 @@ let image = Image::parse(&bytes)?;
 Engine::load(&mut ctx, &runtime, &image)?;
 ```
 
-`Image::parse` checks the header and splits the bytes without copying. `Engine::load` then:
+`Image::parse` checks the header and splits the bytes without copying. `Image::len` reads the total length from the 20-byte header alone, for loaders that read an image in pieces. `Engine::load` then:
 
 1. Rejects the image if `target` is neither `TARGET_ANY` nor the runtime's `TARGET`.
 2. Rejects it if `mem_len` is larger than the memory the runtime allocated.
 3. Resets the registers, zeroes linear memory and copies the data section to its start.
+
+### Reading from storage
+
+A host whose image sits in block storage (flash, an SD card) implements `Loader` and calls `read_image` instead of reading the bytes itself:
+
+```rust
+pub trait Loader {
+    type Error;
+    fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), Self::Error>;
+}
+
+pub fn read_image<'b, L: Loader>(loader: &mut L, buf: &'b mut [u8]) -> Result<&'b [u8], LoadError<L::Error>>
+```
+
+`read_image` reads the header at offset 0, sizes the image with `Image::len`, then reads only that many bytes into `buf` and returns them. It fails with:
+
+| `LoadError`              | When                                                  |
+|--------------------------|-------------------------------------------------------|
+| `Loader(e)`              | `Loader::read` failed with `e`                        |
+| `Image(e)`               | An `ImageError`: the header is invalid, or `TooLarge` |
+
+The returned bytes still go through `Image::parse` and `Engine::load`. The code is in `vm-core/src/program/loader.rs`.
 
 Where the bytes come from is up to the host:
 
@@ -61,16 +85,36 @@ Where the bytes come from is up to the host:
 |-----------------------|------------------------------------------|
 | `vm-linux`            | The file named on the command line       |
 | ThingBlock desktop    | The editor, which builds the image       |
-| `vm-thingbot`         | Not yet: a flash partition is planned    |
+| `vm-thingbot`         | The `thingcode` flash partition, read into RAM at boot (see [Flash partition](#flash-partition)) |
+
+### Flash partition
+
+`vm-thingbot` keeps one image in a data partition labelled `thingcode`, defined in `vm-thingbot/partitions.csv`:
+
+| Partition   | Type | Subtype     | Offset     | Size       |
+|-------------|------|-------------|-----------:|-----------:|
+| `nvs`       | data | `nvs`       | `0x9000`   | `0x6000`   |
+| `phy_init`  | data | `phy`       | `0xf000`   | `0x1000`   |
+| `factory`   | app  | `factory`   | `0x10000`  | `0x100000` |
+| `thingcode` | data | `undefined` | `0x110000` | `0x10000`  |
+
+- The cargo runner flashes this table with the firmware (`--partition-table partitions.csv`).
+- A program is written without rebuilding the firmware: `espflash write-bin 0x110000 prog.tcb`.
+- At boot, `vm-thingbot/src/program.rs` finds the partition by label, implements `Loader` for it, and calls `read_image` with a 16 KB static buffer. An image larger than 16 KB is rejected with `TooLarge`. A missing partition is `Loader(Invalid)`.
+- Erased flash reads as `0xFF`, so with no program written the header fails with `BadImage`: ThingBot logs `no program` and idles.
+- The subtype is `undefined` because `esp-bootloader-esp-idf` cannot read custom data subtypes.
 
 ## Errors
 
-| `ErrorKind`              | Raised by      | When                                                        |
+Load errors are `ImageError`, in `vm-core/src/program/error.rs`, separate from the runtime faults in `ErrorKind`: they happen before the program runs, so they have no pc. `ImageError` implements `Display`.
+
+| `ImageError`             | Raised by      | When                                                        |
 |--------------------------|----------------|-------------------------------------------------------------|
 | `BadImage`               | `Image::parse` | Too short, wrong magic, `code_len` not a multiple of 4, `data_len > mem_len`, or the length does not match the header |
 | `BadVersion(v)`          | `Image::parse` | `version` is not `1`                                        |
 | `WrongTarget(t)`         | `Engine::load` | `target` is not `TARGET_ANY` or the runtime's target        |
 | `MemTooSmall { need, have }` | `Engine::load` | `mem_len` is larger than the runtime's linear memory    |
+| `TooLarge { need, have }` | `read_image`  | The image is `need` bytes, the buffer holds only `have`     |
 
 A rejected image leaves the context as it was: still halted, or still holding its previous program.
 

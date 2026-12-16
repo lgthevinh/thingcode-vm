@@ -1,6 +1,6 @@
 # Thingcode Opcode Specification
 
-Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-core/src/op.rs` and executed by `Engine::step` in `vm-core/src/engine.rs`. Errors are defined by `ErrorKind` in `vm-core/src/error.rs`. Runtime functions reached through `INVOKE_NATIVE` are specified in [native_common.md](native_common.md) and, for ThingBot, [native_thingbot.md](native_thingbot.md).
+Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-core/src/op.rs` and executed by `Engine::step` in `vm-core/src/engine.rs`. Errors are defined by `ErrorKind` in `vm-core/src/engine/error.rs`. Runtime functions reached through `INVOKE_NATIVE` are specified in [native_common.md](native_common.md) and, for ThingBot, [native_thingbot.md](native_thingbot.md).
 
 ## Table of Contents
 
@@ -255,7 +255,7 @@ Stores one word into memory.
 
 ## Errors
 
-A fault halts the VM: `Engine::run` returns `Err(Error { pc, kind })`, where `pc` is the word index of the faulting instruction. The host logs it. `ErrorKind` is defined in `vm-core/src/error.rs`:
+A fault halts the VM: `Engine::run` returns `Err(Error { pc, kind })`, where `pc` is the word index of the faulting instruction. The host logs it. `ErrorKind` is defined in `vm-core/src/engine/error.rs`:
 
 | `ErrorKind`          | Trigger                                                       |
 |----------------------|---------------------------------------------------------------|

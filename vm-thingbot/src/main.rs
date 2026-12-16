@@ -7,6 +7,7 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+mod program;
 mod runtime;
 mod thingbot;
 
@@ -44,6 +45,10 @@ async fn main(_spawner: Spawner) -> ! {
         instr_slice: INSTR_SLICE,
     });
     let mut ctx = Context::new(rt.allocate());
+    match program::load(peripherals.FLASH, &mut ctx, &rt) {
+        Ok(()) => info!("program loaded"),
+        Err(e) => error!("no program: {e:?}"),
+    }
 
     loop {
         match engine.run(&mut ctx, &mut rt) {

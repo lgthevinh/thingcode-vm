@@ -1,14 +1,13 @@
 mod config;
+mod error;
 
 pub use config::Config;
+pub use error::{Error, ErrorKind};
 
-use crate::error::{
-    Error,
-    ErrorKind::{self, *},
-};
 use crate::op::*;
-use crate::program::{Context, Image};
+use crate::program::{Context, Image, ImageError};
 use crate::runtime::{NATIVE_ID_MAX, Runtime, TARGET_ANY};
+use ErrorKind::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -26,13 +25,13 @@ impl Engine {
         Self { config }
     }
 
-    pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, _rt: &R, image: &Image<'p>) -> Result<(), ErrorKind> {
+    pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, _rt: &R, image: &Image<'p>) -> Result<(), ImageError> {
         if image.target != TARGET_ANY && image.target != R::TARGET {
-            return Err(WrongTarget(image.target));
+            return Err(ImageError::WrongTarget(image.target));
         }
         let have = ctx.memory.mem.len();
         if image.mem_len as usize > have {
-            return Err(MemTooSmall {
+            return Err(ImageError::MemTooSmall {
                 need: image.mem_len,
                 have,
             });

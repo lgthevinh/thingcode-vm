@@ -1747,6 +1747,7 @@ dependencies = [
  "esp-hal",
  "esp-println",
  "esp-rtos",
+ "esp-storage",
  "log",
  "pwm-pca9685",
  "static_cell",
