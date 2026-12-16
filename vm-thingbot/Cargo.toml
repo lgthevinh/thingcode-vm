@@ -1,6 +1,6 @@
 [package]
 edition      = "2024"
-name         = "vm-esp32"
+name         = "vm-thingbot"
 rust-version = "1.95"
 version      = "0.1.0"
 

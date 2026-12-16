@@ -84,7 +84,7 @@ RET,                           // 79
 
 - The stop routine lives after `HLT` at pc 67 and is reached only through `CALL`. `RET` returns to pc 17.
 - `mem[0..4]` holds the angle. The loop runs for 0, 30, … 180 (7 positions), then exits when the angle reaches 210.
-- If a motor turns the wrong way, swap its A/B pair in `MOTOR_CH` in `act.rs`.
+- If a motor turns the wrong way, swap its A/B pair in `MOTOR_CH` in `vm-thingbot/src/thingbot/actuator.rs`.
 
 ## Expected output
 

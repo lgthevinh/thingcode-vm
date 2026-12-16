@@ -1,6 +1,6 @@
-mod program;
+mod context;
 
-pub use program::Context;
+pub use context::Context;
 
 use crate::error::{
     Error,
@@ -18,17 +18,6 @@ pub enum Status {
 pub struct Engine;
 
 impl Engine {
-    pub fn context<'p>(rt: &mut impl Runtime) -> Context<'p> {
-        Context {
-            prog: &[],
-            pc: 0,
-            sp: 0,
-            call_sp: 0,
-            memory: rt.allocate(),
-            halted: true,
-        }
-    }
-
     pub fn load<'p>(ctx: &mut Context<'p>, prog: &'p [u8]) -> Result<(), ErrorKind> {
         if !prog.len().is_multiple_of(4) {
             return Err(BadProgram);

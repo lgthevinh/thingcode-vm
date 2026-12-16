@@ -1,6 +1,6 @@
 # ThingBot Native Specification
 
-ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for Act` are in `vm-esp32/src/natives.rs`, and reach the hardware through the `Act` methods in `vm-esp32/src/act.rs`. `Act` is the ThingBot runtime (see [vm.md](vm.md#runtime)), passed to every `Engine::run`.
+ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for ThingbotRuntime` are in `vm-thingbot/src/runtime.rs`, and reach the hardware through the `Actuator` methods in `vm-thingbot/src/thingbot/actuator.rs`. `ThingbotRuntime` is the ThingBot runtime (see [vm.md](vm.md#runtime)): it holds the `Thingbot` board, maps native ids onto its devices, and is passed to every `Engine::run`.
 
 ## Table of Contents
 
@@ -23,13 +23,13 @@ PSH, 1, PSH, 80, INVOKE_NATIVE, MOTOR,   // motor M1 at speed 80
 
 ## Native Summary
 
-| Id       | Name    | Stack effect           | Range       | Calls                  |
-|---------:|---------|------------------------|-------------|------------------------|
-| `0x8000` | `MOTOR` | `( id speed -- )`      | -100 .. 100 | `Act::set_motor_speed` |
-| `0x8001` | `SERVO` | `( id angle -- )`      | 0 .. 180    | `Act::set_servo_angle` |
-| `0x8002` | `SPIN`  | `( id speed -- )`      | -100 .. 100 | `Act::set_servo_speed` |
-| `0x8003` | `BUZZ`  | `( duty -- )`          | 0 .. 100    | `Act::set_buzzer`      |
-| `0x8004` | `LED`   | `( id brightness -- )` | 0 .. 100    | `Act::set_led`         |
+|       Id | Name    | Stack effect           | Range       | Calls                       |
+|---------:|---------|------------------------|-------------|-----------------------------|
+| `0x8000` | `MOTOR` | `( id speed -- )`      | -100 .. 100 | `Actuator::set_motor_speed` |
+| `0x8001` | `SERVO` | `( id angle -- )`      | 0 .. 180    | `Actuator::set_servo_angle` |
+| `0x8002` | `SPIN`  | `( id speed -- )`      | -100 .. 100 | `Actuator::set_servo_speed` |
+| `0x8003` | `BUZZ`  | `( duty -- )`          | 0 .. 100    | `Actuator::set_buzzer`      |
+| `0x8004` | `LED`   | `( id brightness -- )` | 0 .. 100    | `Actuator::set_led`         |
 
 Values outside the range are clamped, not rejected.
 
@@ -54,7 +54,7 @@ PCA9685 channels used by each device.
 
 ## Actuators
 
-All channels run at one PWM frequency, 50 Hz, set in `Act::new` (the PCA9685 has a single prescaler). Duty is 12-bit, `0 .. 4095`.
+All channels run at one PWM frequency, 50 Hz, set in `Actuator::new` (the PCA9685 has a single prescaler). Duty is 12-bit, `0 .. 4095`.
 
 ### MOTOR
 
@@ -81,7 +81,7 @@ Sets the speed and direction of a 360° (continuous rotation) servo, on the same
 - Stack effect: `( id speed -- )`
 - `id`: `1 .. 5`
 - `speed`: `-100 .. 100`, mapped to a `1000 .. 2000` µs pulse. `0` is `1500` µs (stop).
-- The stop point varies between servos; adjust `SPIN_STOP_US` in `act.rs` if one creeps at `0`.
+- The stop point varies between servos; adjust `SPIN_STOP_US` in `thingbot/actuator.rs` if one creeps at `0`.
 - Error: `id` out of range halts the VM.
 
 ### BUZZ
@@ -102,9 +102,9 @@ Sets the brightness of an LED.
 
 ## Errors
 
-Natives follow the halting behavior in [opcode.md](opcode.md#errors). A native logs the cause and returns `NativeFailed` when its `Act` call fails. An id `Act` does not provide returns `BadNative`:
+Natives follow the halting behavior in [opcode.md](opcode.md#errors). A native logs the cause and returns `NativeFailed` when its `Actuator` call fails. An id `ThingbotRuntime` does not provide returns `BadNative`:
 
-| Condition       | Trigger                                                    |
-|-----------------|------------------------------------------------------------|
-| Bad device id   | `id` outside the device range (`ActError::BadId`)          |
-| Actuator failed | Any PCA9685 or I2C error from `Act` (`ActError::Pca`)      |
+| Condition       | Trigger                                                         |
+|-----------------|-----------------------------------------------------------------|
+| Bad device id   | `id` outside the device range (`ActuatorError::BadId`)          |
+| Actuator failed | Any PCA9685 or I2C error from `Actuator` (`ActuatorError::Pca`) |

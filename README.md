@@ -21,11 +21,11 @@ A small stack-based virtual machine for ThingBot that runs Thingcode programs, w
 
 ## Layout
 
-| Crate      | What                                                         |
-|------------|--------------------------------------------------------------|
-| `vm-core`  | `no_std` VM: engine, opcodes, natives interface, tests       |
-| `vm-linux` | Linux host                                                   |
-| `vm-esp32` | ThingBot host: esp-hal + embassy, PCA9685 actuators          |
+| Crate         | What                                                   |
+|---------------|--------------------------------------------------------|
+| `vm-core`     | `no_std` VM: engine, opcodes, natives interface, tests |
+| `vm-linux`    | Linux host                                             |
+| `vm-thingbot` | ThingBot host: esp-hal + embassy, PCA9685 actuators    |
 
 ## Build
 
@@ -41,7 +41,7 @@ The ESP32-C3 host is built from its own directory and needs [espflash](https://g
 ```sh
 rustup target add riscv32imc-unknown-none-elf
 cargo install espflash --locked
-cd vm-esp32
+cd vm-thingbot
 cargo run --release       # build, flash and monitor
 ```
 

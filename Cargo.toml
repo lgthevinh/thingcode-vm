@@ -2,4 +2,4 @@
 resolver = "3"
 members = ["vm-core", "vm-linux"]
 # built from its own directory, its .cargo/config.toml forces the ESP32-C3 target
-exclude = ["vm-esp32"]
+exclude = ["vm-thingbot"]

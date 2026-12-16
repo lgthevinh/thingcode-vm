@@ -2,7 +2,7 @@ use log::error;
 use static_cell::ConstStaticCell;
 use vm_core::{Context, Engine, ErrorKind, Memory, NATIVE_SPECIFIC_BASE, Runtime};
 
-use crate::act::{Act, ActError};
+use crate::thingbot::{Actuator, ActuatorError, Thingbot};
 
 pub const MOTOR: i32 = NATIVE_SPECIFIC_BASE;
 pub const SERVO: i32 = NATIVE_SPECIFIC_BASE + 1;
@@ -18,7 +18,17 @@ static STACK: ConstStaticCell<[i32; STACK_LEN]> = ConstStaticCell::new([0; STACK
 static CALL_STACK: ConstStaticCell<[u32; CALL_DEPTH]> = ConstStaticCell::new([0; CALL_DEPTH]);
 static MEM: ConstStaticCell<[u8; MEM_LEN]> = ConstStaticCell::new([0; MEM_LEN]);
 
-impl Runtime for Act {
+pub struct ThingbotRuntime {
+    board: Thingbot,
+}
+
+impl ThingbotRuntime {
+    pub fn new(board: Thingbot) -> Self {
+        Self { board }
+    }
+}
+
+impl Runtime for ThingbotRuntime {
     fn allocate(&mut self) -> Memory<'static> {
         Memory {
             stack: STACK.take(),
@@ -29,48 +39,48 @@ impl Runtime for Act {
 
     fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind> {
         match id {
-            MOTOR => motor(ctx, self),
-            SERVO => servo(ctx, self),
-            SPIN => spin(ctx, self),
-            BUZZ => buzz(ctx, self),
-            LED => led(ctx, self),
+            MOTOR => motor(ctx, &mut self.board.actuator),
+            SERVO => servo(ctx, &mut self.board.actuator),
+            SPIN => spin(ctx, &mut self.board.actuator),
+            BUZZ => buzz(ctx, &mut self.board.actuator),
+            LED => led(ctx, &mut self.board.actuator),
             _ => Err(ErrorKind::BadNative(id)),
         }
     }
 }
 
-fn check(res: Result<(), ActError>) -> Result<(), ErrorKind> {
+fn check(res: Result<(), ActuatorError>) -> Result<(), ErrorKind> {
     res.map_err(|e| {
-        error!("act failed: {e:?}");
+        error!("actuator failed: {e:?}");
         ErrorKind::NativeFailed
     })
 }
 
-fn motor(ctx: &mut Context, act: &mut Act) -> Result<(), ErrorKind> {
+fn motor(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
     let speed = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
-    check(act.set_motor_speed(id, speed))
+    check(actuator.set_motor_speed(id, speed))
 }
 
-fn servo(ctx: &mut Context, act: &mut Act) -> Result<(), ErrorKind> {
+fn servo(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
     let angle = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
-    check(act.set_servo_angle(id, angle))
+    check(actuator.set_servo_angle(id, angle))
 }
 
-fn spin(ctx: &mut Context, act: &mut Act) -> Result<(), ErrorKind> {
+fn spin(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
     let speed = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
-    check(act.set_servo_speed(id, speed))
+    check(actuator.set_servo_speed(id, speed))
 }
 
-fn buzz(ctx: &mut Context, act: &mut Act) -> Result<(), ErrorKind> {
+fn buzz(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
     let duty = Engine::pop(ctx)?;
-    check(act.set_buzzer(duty))
+    check(actuator.set_buzzer(duty))
 }
 
-fn led(ctx: &mut Context, act: &mut Act) -> Result<(), ErrorKind> {
+fn led(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), ErrorKind> {
     let brightness = Engine::pop(ctx)?;
     let id = Engine::pop(ctx)?;
-    check(act.set_led(id, brightness))
+    check(actuator.set_led(id, brightness))
 }

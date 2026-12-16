@@ -61,4 +61,4 @@ No core natives yet.
 ## Adding a common native
 
 1. Agree on its id, stack effect and behaviour for all runtimes. Add it to its module's spec at the next free index, or register a new module in [Module registry](#module-registry).
-2. Implement it in every runtime that provides the module. On ThingBot, add its arm to `Runtime::invoke` in `vm-esp32/src/natives.rs`.
+2. Implement it in every runtime that provides the module. On ThingBot, add its arm to `Runtime::invoke` in `vm-thingbot/src/runtime.rs`.

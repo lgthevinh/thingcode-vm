@@ -43,7 +43,7 @@ fn stack<'c>(ctx: &'c Context) -> &'c [i32] {
 
 fn run(words: &[i32]) -> (Result<Status, Error>, Context<'static>, Rt) {
     let mut rt = Rt::default();
-    let mut ctx = Engine::context(&mut rt);
+    let mut ctx = Context::new(rt.allocate());
     Engine::load(&mut ctx, prog(words)).unwrap();
     let res = Engine::run(&mut ctx, &mut rt);
     (res, ctx, rt)
@@ -114,7 +114,7 @@ fn wait_yields_and_resumes() {
 #[test]
 fn load_validates_and_clears() {
     let mut rt = Rt::default();
-    let mut ctx = Engine::context(&mut rt);
+    let mut ctx = Context::new(rt.allocate());
     assert_eq!(Engine::load(&mut ctx, &[0, 0, 0]), Err(BadProgram));
     assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Halted));
 

@@ -6,7 +6,7 @@ Stack-based VM that runs Thingcode programs. It is split in three parts:
 - A **Context** is one program's state: the program, registers and memory. One `Context` is one *instance*.
 - The **Runtime** is the board environment that natives act on, a trait each host implements.
 
-The core crate `vm-core` is `no_std`, has no hardware dependencies, and is tested on the host. Each platform is a **host** crate that embeds it and provides the runtime and its natives, called with `INVOKE_NATIVE`: `vm-esp32` for ThingBot (ESP32-C3) and `vm-linux` for generic Linux. Opcode semantics are specified in [opcode.md](opcode.md).
+The core crate `vm-core` is `no_std`, has no hardware dependencies, and is tested on the host. Each platform is a **host** crate that embeds it and provides the runtime and its natives, called with `INVOKE_NATIVE`: `vm-thingbot` for ThingBot (ESP32-C3) and `vm-linux` for generic Linux. Opcode semantics are specified in [opcode.md](opcode.md).
 
 ## Table of Contents
 
@@ -23,7 +23,7 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
   - [Linear memory](#linear-memory)
 - [Source layout](#source-layout)
 - [Lifecycle](#lifecycle)
-  - [Engine::context](#enginecontext)
+  - [Context::new](#contextnew)
   - [Engine::load](#engineload)
   - [Engine::run](#enginerun)
 - [Execution loop](#execution-loop)
@@ -39,7 +39,7 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
 ## Architecture
 
 ```
-Engine::context(&mut runtime) ──▶ runtime.allocate() ──▶ Context { prog, registers, Memory<'static> }
+Context::new(runtime.allocate()) ──▶ Context { prog, registers, Memory<'static> }
 
 Engine::run(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
                                              └─ INVOKE_NATIVE id ──▶ runtime.invoke(id, &mut ctx)
@@ -47,13 +47,13 @@ Engine::run(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
 
 ### Engine
 
-`Engine` (`vm-core/src/engine.rs`) is the interpreter. It is a unit struct with no state: `context`, `load` and `run` drive a context, `step` executes one instruction, and `push`, `pop` and `mem` are the stack and memory access that natives use. It knows nothing about the board.
+`Engine` (`vm-core/src/engine.rs`) is the interpreter. It is a unit struct with no state: `load` and `run` drive a context, `step` executes one instruction, and `push`, `pop` and `mem` are the stack and memory access that natives use. It knows nothing about the board.
 
 Switching programs is calling `run` on a different context: there are no registers to save or restore.
 
 ### Context
 
-`Context<'p>` (`vm-core/src/engine/program.rs`) is a plain struct with public fields, the state of one program:
+`Context<'p>` (`vm-core/src/engine/context.rs`) is a plain struct with public fields, the state of one program:
 
 ```rust
 pub struct Context<'p> {
@@ -66,11 +66,11 @@ pub struct Context<'p> {
 }
 ```
 
-The runtime is not owned: `Engine::context` borrows it once to allocate the memory, and `run` borrows it for each call, so several contexts can share one board later.
+The runtime is not owned: the host borrows it once to allocate the memory, and `run` borrows it for each call, so several contexts can share one board later.
 
 ### Runtime
 
-The runtime is the board environment that natives act on. `vm-core` defines it as a trait (`vm-core/src/runtime.rs`). The engine calls `allocate` once in `Engine::context` (see [Host memory](#host-memory)) and `invoke` for each native (see [Natives](#natives)):
+The runtime is the board environment that natives act on. `vm-core` defines it as a trait (`vm-core/src/runtime.rs`). The host calls `allocate` once per context (see [Host memory](#host-memory)) and `invoke` for each native (see [Natives](#natives)):
 
 ```rust
 pub trait Runtime {
@@ -81,16 +81,16 @@ pub trait Runtime {
 
 Each host implements it:
 
-| Host       | Runtime | Holds                      |
-|------------|---------|--------------------------------------------|
-| `vm-esp32` | `Act`   | The PCA9685 on I2C0, the VM memory statics |
-| `vm-linux` | `Linux` | Nothing, there is no board                 |
+| Host          | Runtime           | Holds                                       |
+|---------------|-------------------|---------------------------------------------|
+| `vm-thingbot` | `ThingbotRuntime` | The `Thingbot` board, the VM memory statics |
+| `vm-linux`    | `LinuxRuntime`    | Nothing, there is no board                  |
 
 The host creates the hardware, builds the runtime and passes `&mut runtime` to every `run`. The VM never creates or frees hardware resources.
 
 ### Host memory
 
-`Engine::context` asks the runtime for the instance's memory with `Runtime::allocate`. `vm-core` never allocates itself, and the slice lengths are the instance's limits. `Memory` is defined in `vm-core/src/runtime/memory.rs`:
+The host asks the runtime for the instance's memory with `Runtime::allocate` and passes it to `Context::new`. `vm-core` never allocates itself, and the slice lengths are the instance's limits. `Memory` is defined in `vm-core/src/runtime/memory.rs`:
 
 ```rust
 pub struct Memory<'m> {
@@ -102,10 +102,10 @@ pub struct Memory<'m> {
 
 The memory is `'static` and handed out, not lent: during `INVOKE_NATIVE` the engine holds the memory while `invoke` borrows the runtime mutably, so the memory cannot borrow from the runtime.
 
-| Host       | Source                                         | `stack` | `call_stack` |  `mem` |
-|------------|------------------------------------------------|--------:|-------------:|-------:|
-| `vm-esp32` | `ConstStaticCell` arrays in `.bss`, taken once |     256 |           64 | 4096 B |
-| `vm-linux` | `vec!` leaked per instance                     |     256 |           64 | 4096 B |
+| Host          | Source                                         | `stack` | `call_stack` |  `mem` |
+|---------------|------------------------------------------------|--------:|-------------:|-------:|
+| `vm-thingbot` | `ConstStaticCell` arrays in `.bss`, taken once |     256 |           64 | 4096 B |
+| `vm-linux`    | `vec!` leaked per instance                     |     256 |           64 | 4096 B |
 
 The ESP32 statics are taken once, so a second `allocate` panics: one instance until the supervisor exists.
 
@@ -166,40 +166,43 @@ Held by the engine.
 Cargo.toml             workspace: vm-core, vm-linux
 vm-core/
   src/  lib.rs  engine.rs  runtime.rs  op.rs  error.rs
-        engine/   program.rs
+        engine/   context.rs
         runtime/  define.rs  memory.rs
   tests/vm.rs
 vm-linux/
-  src/main.rs
-vm-esp32/              not in the workspace, built from its own directory
+  src/  main.rs  runtime.rs
+vm-thingbot/           not in the workspace, built from its own directory
   .cargo/config.toml   riscv32imc-unknown-none-elf, espflash runner
-  src/  main.rs  natives.rs  act.rs
+  src/  main.rs  runtime.rs  thingbot.rs
+        thingbot/  actuator.rs
 ```
 
-| Module                     | Role                                                                     |
-|----------------------------|--------------------------------------------------------------------------|
-| `vm-core/src/lib.rs`       | Module declarations and the public API                                   |
-| `vm-core/src/engine.rs`    | `Engine`: context/load/run, push/pop/mem, `step` with one `match` arm per opcode; `Status` |
-| `vm-core/src/engine/program.rs` | `Context`                                                         |
-| `vm-core/src/op.rs`        | Opcode constants                                                         |
-| `vm-core/src/runtime.rs`   | `Runtime` trait: `allocate`, `invoke`                                    |
-| `vm-core/src/runtime/define.rs` | Native id ranges                                                    |
-| `vm-core/src/runtime/memory.rs` | `Memory`                                                            |
-| `vm-core/src/error.rs`     | `Error`, `ErrorKind`                                                     |
-| `vm-core/tests/vm.rs`      | Fault, wait, load and end-to-end program tests                           |
-| `vm-linux/src/main.rs`     | Linux host: `Linux` runtime, `WAIT` with `thread::sleep`                 |
-| `vm-esp32/src/main.rs`     | ThingBot host: esp-hal and embassy setup, I2C, async run loop            |
-| `vm-esp32/src/natives.rs`  | ThingBot native ids, VM memory statics, `Runtime` for `Act`              |
-| `vm-esp32/src/act.rs`      | Actuators on the PCA9685, the ThingBot runtime                           |
+| Module                                 | Role                                                                               |
+|----------------------------------------|------------------------------------------------------------------------------------|
+| `vm-core/src/lib.rs`                   | Module declarations and the public API                                             |
+| `vm-core/src/engine.rs`                | `Engine`: load/run, push/pop/mem, `step` with one `match` arm per opcode; `Status` |
+| `vm-core/src/engine/context.rs`        | `Context` and `Context::new`                                                       |
+| `vm-core/src/op.rs`                    | Opcode constants                                                                   |
+| `vm-core/src/runtime.rs`               | `Runtime` trait: `allocate`, `invoke`                                              |
+| `vm-core/src/runtime/define.rs`        | Native id ranges                                                                   |
+| `vm-core/src/runtime/memory.rs`        | `Memory`                                                                           |
+| `vm-core/src/error.rs`                 | `Error`, `ErrorKind`                                                               |
+| `vm-core/tests/vm.rs`                  | Fault, wait, load and end-to-end program tests                                     |
+| `vm-linux/src/main.rs`                 | Linux host: run loop, `WAIT` with `thread::sleep`                                  |
+| `vm-linux/src/runtime.rs`              | `LinuxRuntime`: memory with `vec!`, no natives                                     |
+| `vm-thingbot/src/main.rs`              | ThingBot host: esp-hal and embassy setup, async run loop                           |
+| `vm-thingbot/src/runtime.rs`           | `ThingbotRuntime`: native ids mapped onto the board, VM memory statics             |
+| `vm-thingbot/src/thingbot.rs`          | `Thingbot`: the board, its devices and pin wiring (I2C0 on GPIO8/9)                |
+| `vm-thingbot/src/thingbot/actuator.rs` | `Actuator`: motors, servos, LEDs and buzzer on the PCA9685                         |
 
 `vm-core` depends only on `log`. The dependency runs one way, from the hosts to `vm-core`.
 
-`vm-esp32` is excluded from the workspace because Cargo reads `.cargo/config.toml` from the directory it runs in: a workspace-wide config would force the ESP32 target onto `vm-core` and `vm-linux`.
+`vm-thingbot` is excluded from the workspace because Cargo reads `.cargo/config.toml` from the directory it runs in: a workspace-wide config would force the ESP32 target onto `vm-core` and `vm-linux`.
 
 ## Lifecycle
 
 ```rust
-let mut ctx = Engine::context(&mut runtime);
+let mut ctx = Context::new(runtime.allocate());
 Engine::load(&mut ctx, prog)?;
 
 loop {
@@ -211,11 +214,11 @@ loop {
 }
 ```
 
-### Engine::context
+### Context::new
 
-`pub fn context<'p>(rt: &mut impl Runtime) -> Context<'p>`
+`pub fn new(memory: Memory<'static>) -> Self`
 
-Creates a context on memory from `rt.allocate()` (see [Host memory](#host-memory)). Nothing is loaded yet, so `run` returns `Status::Halted`.
+Creates a context on the given memory (see [Host memory](#host-memory)). Nothing is loaded yet, so `run` returns `Status::Halted`.
 
 ### Engine::load
 
@@ -238,7 +241,7 @@ Steps the context until it halts, waits or faults:
 - `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `run` again to resume after the `WAIT`.
 - `Err(Error { pc, kind })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `run` returns `Halted` from then on.
 
-The engine never sleeps itself, so how to pause is up to the host. `vm-esp32` awaits an embassy `Timer`, so other tasks keep running. `vm-linux` calls `thread::sleep`.
+The engine never sleeps itself, so how to pause is up to the host. `vm-thingbot` awaits an embassy `Timer`, so other tasks keep running. `vm-linux` calls `thread::sleep`.
 
 ## Execution loop
 
@@ -280,7 +283,7 @@ Native ids are 16-bit. `0x0000 .. 0x7FFF` are common natives: core (`0x0000 .. 0
 
 `NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are in `vm-core/src/runtime/define.rs`.
 
-On ThingBot, `impl Runtime for Act` in `vm-esp32/src/natives.rs` matches the ids, which are constants in the same file and listed in [native_thingbot.md](native_thingbot.md). It has no common natives. `vm-linux` has no natives: `Linux::invoke` always returns `BadNative`.
+On ThingBot, `impl Runtime for ThingbotRuntime` in `vm-thingbot/src/runtime.rs` matches the ids, which are constants in the same file and listed in [native_thingbot.md](native_thingbot.md). It has no common natives. `vm-linux` has no natives: `LinuxRuntime::invoke` always returns `BadNative`.
 
 Adding a specific native to a host:
 
@@ -297,7 +300,7 @@ Common natives are added for all runtimes at once (see [native_common.md](native
 
 Single-core 32-bit RISC-V at up to 160 MHz, with 400 KB of on-chip SRAM (16 KB of it reserved for the flash cache) and 8 KB of RTC SRAM. Code and read-only data run from external flash (2 MB).
 
-`vm-esp32` runs bare metal on esp-hal, with no ESP-IDF or FreeRTOS. On the C3, instruction RAM and data RAM share the same SRAM, so RAM-resident code, static data and the stack all come out of one pool. Current release build (`llvm-size -A`):
+`vm-thingbot` runs bare metal on esp-hal, with no ESP-IDF or FreeRTOS. On the C3, instruction RAM and data RAM share the same SRAM, so RAM-resident code, static data and the stack all come out of one pool. Current release build (`llvm-size -A`):
 
 | Section                    | Size      | Where |
 |----------------------------|----------:|-------|

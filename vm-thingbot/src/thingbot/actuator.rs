@@ -20,23 +20,23 @@ const SPIN_RANGE_US: i32 = 500;
 
 #[derive(Debug)]
 #[allow(dead_code, reason = "fields are read through Debug when a native logs the error")]
-pub enum ActError {
+pub enum ActuatorError {
     BadId(i32),
     Pca(pwm_pca9685::Error<master::Error>),
 }
 
-impl From<pwm_pca9685::Error<master::Error>> for ActError {
+impl From<pwm_pca9685::Error<master::Error>> for ActuatorError {
     fn from(e: pwm_pca9685::Error<master::Error>) -> Self {
         Self::Pca(e)
     }
 }
 
-pub struct Act {
+pub struct Actuator {
     pca: Pca9685<I2c<'static, Blocking>>,
 }
 
-impl Act {
-    pub fn new(i2c: I2c<'static, Blocking>) -> Result<Self, ActError> {
+impl Actuator {
+    pub fn new(i2c: I2c<'static, Blocking>) -> Result<Self, ActuatorError> {
         let mut pca = Pca9685::new(i2c, Address::default())?;
         pca.disable()?;
         pca.set_prescale(PRESCALE)?;
@@ -44,7 +44,7 @@ impl Act {
         Ok(Self { pca })
     }
 
-    pub fn set_motor_speed(&mut self, id: i32, speed: i32) -> Result<(), ActError> {
+    pub fn set_motor_speed(&mut self, id: i32, speed: i32) -> Result<(), ActuatorError> {
         let [a, b] = *device(&MOTOR_CH, id)?;
 
         let speed = speed.clamp(-100, 100);
@@ -53,7 +53,7 @@ impl Act {
         self.set_pwm(b, if speed < 0 { duty } else { 0 })
     }
 
-    pub fn set_servo_angle(&mut self, id: i32, angle: i32) -> Result<(), ActError> {
+    pub fn set_servo_angle(&mut self, id: i32, angle: i32) -> Result<(), ActuatorError> {
         let ch = *device(&SERVO_CH, id)?;
         let angle = angle.clamp(0, 180);
         self.set_pwm(
@@ -62,31 +62,31 @@ impl Act {
         )
     }
 
-    pub fn set_servo_speed(&mut self, id: i32, speed: i32) -> Result<(), ActError> {
+    pub fn set_servo_speed(&mut self, id: i32, speed: i32) -> Result<(), ActuatorError> {
         let ch = *device(&SERVO_CH, id)?;
         let speed = speed.clamp(-100, 100);
         self.set_pwm(ch, us_to_ticks(SPIN_STOP_US + speed * SPIN_RANGE_US / 100))
     }
 
-    pub fn set_buzzer(&mut self, duty: i32) -> Result<(), ActError> {
+    pub fn set_buzzer(&mut self, duty: i32) -> Result<(), ActuatorError> {
         self.set_pwm(BUZZER_CH, percent_to_ticks(duty.clamp(0, 100)))
     }
 
-    pub fn set_led(&mut self, id: i32, brightness: i32) -> Result<(), ActError> {
+    pub fn set_led(&mut self, id: i32, brightness: i32) -> Result<(), ActuatorError> {
         let ch = *device(&LED_CH, id)?;
         self.set_pwm(ch, percent_to_ticks(brightness.clamp(0, 100)))
     }
 
-    fn set_pwm(&mut self, ch: Channel, ticks: u16) -> Result<(), ActError> {
+    fn set_pwm(&mut self, ch: Channel, ticks: u16) -> Result<(), ActuatorError> {
         Ok(self.pca.set_channel_on_off(ch, 0, ticks)?)
     }
 }
 
-fn device<T>(table: &[T], id: i32) -> Result<&T, ActError> {
+fn device<T>(table: &[T], id: i32) -> Result<&T, ActuatorError> {
     usize::try_from(id)
         .ok()
         .and_then(|i| table.get(i.checked_sub(1)?))
-        .ok_or(ActError::BadId(id))
+        .ok_or(ActuatorError::BadId(id))
 }
 
 fn percent_to_ticks(percent: i32) -> u16 {

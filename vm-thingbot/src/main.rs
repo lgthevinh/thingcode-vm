@@ -7,25 +7,25 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
-mod act;
-mod natives;
+mod runtime;
+mod thingbot;
 
 use embassy_executor::Spawner;
 use embassy_time::Timer;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
-use esp_hal::i2c::master::{Config, I2c};
 use esp_hal::timer::timg::TimerGroup;
 use log::{error, info};
-use vm_core::{Engine, Status};
+use vm_core::{Context, Engine, Runtime, Status};
 
-use act::Act;
+use runtime::ThingbotRuntime;
+use thingbot::Thingbot;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
 #[allow(
     clippy::large_stack_frames,
-    reason = "main holds the peripherals, I2C driver and runtime for the whole program"
+    reason = "main holds the peripherals and the runtime for the whole program"
 )]
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) -> ! {
@@ -35,16 +35,13 @@ async fn main(_spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
-    let i2c = I2c::new(peripherals.I2C0, Config::default())
-        .expect("I2C config")
-        .with_sda(peripherals.GPIO8)
-        .with_scl(peripherals.GPIO9);
-    let mut act = Act::new(i2c).expect("PCA9685 init");
+    let board = Thingbot::new(peripherals.I2C0, peripherals.GPIO8, peripherals.GPIO9).expect("ThingBot init");
+    let mut rt = ThingbotRuntime::new(board);
 
-    let mut ctx = Engine::context(&mut act);
+    let mut ctx = Context::new(rt.allocate());
 
     loop {
-        match Engine::run(&mut ctx, &mut act) {
+        match Engine::run(&mut ctx, &mut rt) {
             Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
             Ok(Status::Halted) => {
                 info!("halt");
