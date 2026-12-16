@@ -16,12 +16,14 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use log::{error, info};
-use vm_core::{Context, Engine, Runtime, Status};
+use vm_core::{Config, Context, Engine, Runtime, Status};
 
 use runtime::ThingbotRuntime;
 use thingbot::Thingbot;
 
 esp_bootloader_esp_idf::esp_app_desc!();
+
+const INSTR_SLICE: u32 = 10_000;
 
 #[allow(
     clippy::large_stack_frames,
@@ -38,17 +40,21 @@ async fn main(_spawner: Spawner) -> ! {
     let board = Thingbot::new(peripherals.I2C0, peripherals.GPIO8, peripherals.GPIO9).expect("ThingBot init");
     let mut rt = ThingbotRuntime::new(board);
 
+    let engine = Engine::new(Config {
+        instr_slice: INSTR_SLICE,
+    });
     let mut ctx = Context::new(rt.allocate());
 
     loop {
-        match Engine::run(&mut ctx, &mut rt) {
+        match engine.run(&mut ctx, &mut rt) {
+            Ok(Status::Yielded) => embassy_futures::yield_now().await,
             Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
             Ok(Status::Halted) => {
                 info!("halt");
                 break;
             }
             Err(e) => {
-                error!("{:?} at pc {}", e.kind, e.pc);
+                error!("{e}");
                 break;
             }
         }

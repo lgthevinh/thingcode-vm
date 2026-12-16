@@ -1,23 +1,31 @@
-mod context;
+mod config;
 
-pub use context::Context;
+pub use config::Config;
 
 use crate::error::{
     Error,
     ErrorKind::{self, *},
 };
 use crate::op::*;
+use crate::program::Context;
 use crate::runtime::{NATIVE_ID_MAX, Runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Halted,
     Waiting(u32),
+    Yielded,
 }
 
-pub struct Engine;
+pub struct Engine {
+    config: Config,
+}
 
 impl Engine {
+    pub fn new(config: Config) -> Self {
+        Self { config }
+    }
+
     pub fn load<'p>(ctx: &mut Context<'p>, prog: &'p [u8]) -> Result<(), ErrorKind> {
         if !prog.len().is_multiple_of(4) {
             return Err(BadProgram);
@@ -32,13 +40,16 @@ impl Engine {
         Ok(())
     }
 
-    pub fn run(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error> {
-        while !ctx.halted {
+    pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error> {
+        for _ in 0..self.config.instr_slice {
+            if ctx.halted {
+                break;
+            }
             let pc = ctx.pc;
             match Self::step(ctx, rt) {
                 Ok(None) => {}
                 Ok(Some(Status::Halted)) => ctx.halted = true,
-                Ok(Some(waiting)) => return Ok(waiting),
+                Ok(Some(status)) => return Ok(status),
                 Err(kind) => {
                     ctx.halted = true;
                     return Err(Error { pc, kind });
@@ -46,7 +57,7 @@ impl Engine {
             }
         }
 
-        Ok(Status::Halted)
+        Ok(if ctx.halted { Status::Halted } else { Status::Yielded })
     }
 
     pub fn push(ctx: &mut Context, val: i32) -> Result<(), ErrorKind> {
@@ -60,10 +71,11 @@ impl Engine {
         Ok(ctx.memory.stack[ctx.sp])
     }
 
-    pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: usize) -> Result<&'c mut [u8], ErrorKind> {
+    pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], ErrorKind> {
         usize::try_from(ptr)
             .ok()
-            .and_then(|p| ctx.memory.mem.get_mut(p..p.checked_add(len)?))
+            .zip(usize::try_from(len).ok())
+            .and_then(|(p, n)| ctx.memory.mem.get_mut(p..p.checked_add(n)?))
             .ok_or(BadMem { ptr, len })
     }
 

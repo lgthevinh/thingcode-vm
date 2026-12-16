@@ -1,6 +1,6 @@
 # ThingBot Native Specification
 
-ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot has no common natives yet. They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for ThingbotRuntime` are in `vm-thingbot/src/runtime.rs`, and reach the hardware through the `Actuator` methods in `vm-thingbot/src/thingbot/actuator.rs`. `ThingbotRuntime` is the ThingBot runtime (see [vm.md](vm.md#runtime)): it holds the `Thingbot` board, maps native ids onto its devices, and is passed to every `Engine::run`.
+ThingBot natives that drive the actuators on the PCA9685, called with [`INVOKE_NATIVE id`](opcode.md#invoke_native). They are all runtime-specific, so their ids start at `0x8000` (see [native_common.md](native_common.md#id-ranges)); ThingBot also provides the core `STDIO` natives (see [native_common.md](native_common.md#stdio)). They follow the conventions in [opcode.md](opcode.md). Native ids and `impl Runtime for ThingbotRuntime` are in `vm-thingbot/src/runtime.rs`, and reach the hardware through the `Actuator` methods in `vm-thingbot/src/thingbot/actuator.rs`. `ThingbotRuntime` is the ThingBot runtime (see [vm.md](vm.md#runtime)): it holds the `Thingbot` board, maps native ids onto its devices, and is passed to every `Engine::run`.
 
 ## Table of Contents
 

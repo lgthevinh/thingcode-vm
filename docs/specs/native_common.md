@@ -8,6 +8,7 @@ Natives with the same id and behaviour on every runtime, called with [`INVOKE_NA
 - [Modules](#modules)
 - [Module registry](#module-registry)
 - [Core](#core)
+  - [STDIO](#stdio)
 - [Adding a common native](#adding-a-common-native)
 
 ## Id ranges
@@ -48,15 +49,33 @@ Each runtime dispatches ids in its own `Runtime::invoke`, so a module is added b
 
 ## Module registry
 
-| Module | Ids                | Name  | Category     | Spec                                                 |
-|-------:|--------------------|-------|--------------|------------------------------------------------------|
-| `0x10` | `0x1000 .. 0x10FF` | `TCP` | Connectivity | [native_connectivity.md](native_connectivity.md#tcp) |
-| `0x11` | `0x1100 .. 0x11FF` | `UDP` | Connectivity | [native_connectivity.md](native_connectivity.md#udp) |
-| `0x12` | `0x1200 .. 0x12FF` | `BLE` | Connectivity | [native_connectivity.md](native_connectivity.md#ble) |
+| Module | Ids                | Name    | Category     | Spec                                                 |
+|-------:|--------------------|---------|--------------|------------------------------------------------------|
+| `0x00` | `0x0000 .. 0x00FF` | `STDIO` | Core         | [Core](#core)                                        |
+| `0x10` | `0x1000 .. 0x10FF` | `TCP`   | Connectivity | [native_connectivity.md](native_connectivity.md#tcp) |
+| `0x11` | `0x1100 .. 0x11FF` | `UDP`   | Connectivity | [native_connectivity.md](native_connectivity.md#udp) |
+| `0x12` | `0x1200 .. 0x12FF` | `BLE`   | Connectivity | [native_connectivity.md](native_connectivity.md#ble) |
 
 ## Core
 
-No core natives yet.
+### STDIO
+
+Lines of text between the program and the host. Ids are constants in `vm-core/src/runtime/define.rs`, shared by every runtime.
+
+|       Id | Name        | Stack effect       | Does                                                                                                                      |
+|---------:|-------------|--------------------|---------------------------------------------------------------------------------------------------------------------------|
+| `0x0000` | `PRINT_INT` | `( n -- )`         | Prints `n` as a line                                                                                                      |
+| `0x0001` | `PRINT_STR` | `( ptr len -- )`   | Prints the bytes `mem[ptr .. ptr + len]` as a line                                                                        |
+| `0x0002` | `READ_STR`  | `( ptr len -- r )` | Writes the next input line at `ptr`, cut to `len` bytes; `r` is its length, or `ERR_AGAIN` (`-2`) when no line is waiting |
+
+- A buffer outside linear memory, or a negative `len`, halts with `BadMem`.
+- `READ_STR` never blocks: a program polls it with `WAIT` in between (see [Polling](native_connectivity.md#polling)). `ERR_AGAIN` has the same value as in the connectivity modules.
+- Where a line goes and comes from is up to the runtime:
+
+| Runtime           | Print                   | Input                                    |
+|-------------------|-------------------------|------------------------------------------|
+| `ThingbotRuntime` | `info!` log over serial | None yet, `READ_STR` returns `ERR_AGAIN` |
+| `LinuxRuntime`    | stdout                  | None yet, `READ_STR` returns `ERR_AGAIN` |
 
 ## Adding a common native
 

@@ -1,5 +1,5 @@
 use vm_core::op::*;
-use vm_core::{Context, Engine, Error, ErrorKind, ErrorKind::*, Memory, NATIVE_SPECIFIC_BASE, Runtime, Status};
+use vm_core::{Config, Context, Engine, Error, ErrorKind, ErrorKind::*, Memory, NATIVE_SPECIFIC_BASE, Runtime, Status};
 
 fn prog(words: &[i32]) -> &'static [u8] {
     words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>().leak()
@@ -8,6 +8,11 @@ fn prog(words: &[i32]) -> &'static [u8] {
 const STACK_LEN: usize = 4;
 const CALL_DEPTH: usize = 4;
 const MEM_LEN: usize = 64;
+const INSTR_SLICE: u32 = 1000;
+
+fn engine(instr_slice: u32) -> Engine {
+    Engine::new(Config { instr_slice })
+}
 
 #[derive(Default)]
 struct Rt(Vec<(i32, i32)>);
@@ -45,7 +50,7 @@ fn run(words: &[i32]) -> (Result<Status, Error>, Context<'static>, Rt) {
     let mut rt = Rt::default();
     let mut ctx = Context::new(rt.allocate());
     Engine::load(&mut ctx, prog(words)).unwrap();
-    let res = Engine::run(&mut ctx, &mut rt);
+    let res = engine(INSTR_SLICE).run(&mut ctx, &mut rt);
     (res, ctx, rt)
 }
 
@@ -82,7 +87,7 @@ fn faults_halt_instead_of_panicking() {
         let (res, mut ctx, mut rt) = run(words);
         assert_eq!(res, Err(Error { pc, kind }), "{words:?}");
         assert_eq!(
-            Engine::run(&mut ctx, &mut rt),
+            engine(INSTR_SLICE).run(&mut ctx, &mut rt),
             Ok(Status::Halted),
             "{words:?} not halted"
         );
@@ -106,9 +111,21 @@ fn overflow_wraps() {
 fn wait_yields_and_resumes() {
     let (res, mut ctx, mut rt) = run(&[PSH, 200, WAIT, PSH, -5, WAIT, PSH, 7, HLT]);
     assert_eq!(res, Ok(Status::Waiting(200)));
-    assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Waiting(0)));
-    assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Halted));
+    assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Waiting(0)));
+    assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Halted));
     assert_eq!(stack(&ctx), [7]);
+}
+
+#[test]
+fn instr_slice_yields_and_resumes() {
+    let (res, mut ctx, mut rt) = run(&[JMP, 0]);
+    assert_eq!(res, Ok(Status::Yielded));
+
+    Engine::load(&mut ctx, prog(&[PSH, 1, PSH, 2, ADD, HLT])).unwrap();
+    assert_eq!(engine(2).run(&mut ctx, &mut rt), Ok(Status::Yielded));
+    assert_eq!((ctx.pc, stack(&ctx)), (4, &[1, 2][..]));
+    assert_eq!(engine(2).run(&mut ctx, &mut rt), Ok(Status::Halted));
+    assert_eq!(stack(&ctx), [3]);
 }
 
 #[test]
@@ -116,12 +133,12 @@ fn load_validates_and_clears() {
     let mut rt = Rt::default();
     let mut ctx = Context::new(rt.allocate());
     assert_eq!(Engine::load(&mut ctx, &[0, 0, 0]), Err(BadProgram));
-    assert_eq!(Engine::run(&mut ctx, &mut rt), Ok(Status::Halted));
+    assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Halted));
 
     Engine::load(&mut ctx, prog(&[PSH, 0, PSH, -1, MSTORE32, PSH, 3, HLT])).unwrap();
-    Engine::run(&mut ctx, &mut rt).unwrap();
+    engine(INSTR_SLICE).run(&mut ctx, &mut rt).unwrap();
     Engine::load(&mut ctx, prog(&[PSH, 0, MLOAD32, HLT])).unwrap();
-    Engine::run(&mut ctx, &mut rt).unwrap();
+    engine(INSTR_SLICE).run(&mut ctx, &mut rt).unwrap();
     assert_eq!(stack(&ctx), [0]);
 }
 

@@ -1,4 +1,4 @@
-# thingbot-vm
+# thingcode-vm
 
 A small stack-based virtual machine for ThingBot that runs Thingcode programs, written in Rust. It runs bare metal on an ESP32-C3 (WT32C3-S5) and on generic Linux.
 

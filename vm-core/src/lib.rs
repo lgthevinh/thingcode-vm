@@ -3,8 +3,10 @@
 mod engine;
 mod error;
 pub mod op;
+mod program;
 mod runtime;
 
-pub use engine::{Context, Engine, Status};
+pub use engine::{Config, Engine, Status};
 pub use error::{Error, ErrorKind};
-pub use runtime::{Memory, NATIVE_ID_MAX, NATIVE_SPECIFIC_BASE, Runtime};
+pub use program::Context;
+pub use runtime::{ERR_AGAIN, Memory, NATIVE_ID_MAX, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR, Runtime};

@@ -1,11 +1,11 @@
 mod define;
 mod memory;
 
-pub use define::{NATIVE_ID_MAX, NATIVE_SPECIFIC_BASE};
+pub use define::{ERR_AGAIN, NATIVE_ID_MAX, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR};
 pub use memory::Memory;
 
-use crate::engine::Context;
 use crate::error::ErrorKind;
+use crate::program::Context;
 
 pub trait Runtime {
     fn allocate(&mut self) -> Memory<'static>;

@@ -1,4 +1,4 @@
-use vm_core::{Context, ErrorKind, Memory, Runtime};
+use vm_core::{Context, ERR_AGAIN, Engine, ErrorKind, Memory, PRINT_INT, PRINT_STR, READ_STR, Runtime};
 
 pub struct LinuxRuntime;
 
@@ -15,7 +15,23 @@ impl Runtime for LinuxRuntime {
         }
     }
 
-    fn invoke(&mut self, id: i32, _: &mut Context) -> Result<(), ErrorKind> {
-        Err(ErrorKind::BadNative(id))
+    fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind> {
+        match id {
+            PRINT_INT => println!("{}", Engine::pop(ctx)?),
+            PRINT_STR => {
+                let len = Engine::pop(ctx)?;
+                let ptr = Engine::pop(ctx)?;
+                println!("{}", String::from_utf8_lossy(Engine::mem(ctx, ptr, len)?));
+            }
+            // No input source yet, so a line is never waiting
+            READ_STR => {
+                let len = Engine::pop(ctx)?;
+                let ptr = Engine::pop(ctx)?;
+                Engine::mem(ctx, ptr, len)?;
+                Engine::push(ctx, ERR_AGAIN)?;
+            }
+            _ => return Err(ErrorKind::BadNative(id)),
+        }
+        Ok(())
     }
 }

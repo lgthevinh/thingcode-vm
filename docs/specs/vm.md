@@ -25,6 +25,7 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
 - [Lifecycle](#lifecycle)
   - [Context::new](#contextnew)
   - [Engine::load](#engineload)
+  - [Engine::new](#enginenew)
   - [Engine::run](#enginerun)
 - [Execution loop](#execution-loop)
 - [Dispatch](#dispatch)
@@ -41,19 +42,27 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
 ```
 Context::new(runtime.allocate()) ──▶ Context { prog, registers, Memory<'static> }
 
-Engine::run(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
+engine.run(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
                                              └─ INVOKE_NATIVE id ──▶ runtime.invoke(id, &mut ctx)
 ```
 
 ### Engine
 
-`Engine` (`vm-core/src/engine.rs`) is the interpreter. It is a unit struct with no state: `load` and `run` drive a context, `step` executes one instruction, and `push`, `pop` and `mem` are the stack and memory access that natives use. It knows nothing about the board.
+`Engine` (`vm-core/src/engine.rs`) is the interpreter. It holds only its `Config` and no program state: `load` and `run` drive a context, `step` executes one instruction, and `push`, `pop` and `mem` are the stack and memory access that natives use. Only `run` reads the config; the other functions take no `self`. It knows nothing about the board.
 
 Switching programs is calling `run` on a different context: there are no registers to save or restore.
 
+`Config` (`vm-core/src/engine/config.rs`) holds the engine's settings, given once to `Engine::new`:
+
+```rust
+pub struct Config {
+    pub instr_slice: u32, // most instructions one `run` executes before it yields
+}
+```
+
 ### Context
 
-`Context<'p>` (`vm-core/src/engine/context.rs`) is a plain struct with public fields, the state of one program:
+`Context<'p>` (`vm-core/src/program/context.rs`) is a plain struct with public fields, the state of one program:
 
 ```rust
 pub struct Context<'p> {
@@ -153,10 +162,10 @@ Held by the engine.
 - Natives get buffers from it as `ptr len` pairs, through `Engine::mem`:
 
   ```rust
-  pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: usize) -> Result<&'c mut [u8], ErrorKind>;
+  pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], ErrorKind>;
   ```
 
-  It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `ErrorKind::BadMem`.
+  It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `ErrorKind::BadMem`. A negative `ptr` or `len` is out of range too, so a native passes the values it popped as they are.
 - Words are 32-bit little-endian, and addresses need no alignment.
 - **Cleared on load:** `Engine::load` sets every byte to `0`, so a program never sees the previous program's buffers.
 
@@ -165,8 +174,9 @@ Held by the engine.
 ```
 Cargo.toml             workspace: vm-core, vm-linux
 vm-core/
-  src/  lib.rs  engine.rs  runtime.rs  op.rs  error.rs
-        engine/   context.rs
+  src/  lib.rs  engine.rs  program.rs  runtime.rs  op.rs  error.rs
+        engine/   config.rs
+        program/  context.rs
         runtime/  define.rs  memory.rs
   tests/vm.rs
 vm-linux/
@@ -181,7 +191,8 @@ vm-thingbot/           not in the workspace, built from its own directory
 |----------------------------------------|------------------------------------------------------------------------------------|
 | `vm-core/src/lib.rs`                   | Module declarations and the public API                                             |
 | `vm-core/src/engine.rs`                | `Engine`: load/run, push/pop/mem, `step` with one `match` arm per opcode; `Status` |
-| `vm-core/src/engine/context.rs`        | `Context` and `Context::new`                                                       |
+| `vm-core/src/engine/config.rs`         | `Config`: `instr_slice`                                                            |
+| `vm-core/src/program/context.rs`       | `Context` and `Context::new`                                                       |
 | `vm-core/src/op.rs`                    | Opcode constants                                                                   |
 | `vm-core/src/runtime.rs`               | `Runtime` trait: `allocate`, `invoke`                                              |
 | `vm-core/src/runtime/define.rs`        | Native id ranges                                                                   |
@@ -202,11 +213,13 @@ vm-thingbot/           not in the workspace, built from its own directory
 ## Lifecycle
 
 ```rust
+let engine = Engine::new(Config { instr_slice: INSTR_SLICE });
 let mut ctx = Context::new(runtime.allocate());
 Engine::load(&mut ctx, prog)?;
 
 loop {
-    match Engine::run(&mut ctx, &mut runtime) {
+    match engine.run(&mut ctx, &mut runtime) {
+        Ok(Status::Yielded) => embassy_futures::yield_now().await,
         Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
         Ok(Status::Halted) => break,
         Err(e) => break, // e.kind at e.pc
@@ -219,6 +232,12 @@ loop {
 `pub fn new(memory: Memory<'static>) -> Self`
 
 Creates a context on the given memory (see [Host memory](#host-memory)). Nothing is loaded yet, so `run` returns `Status::Halted`.
+
+### Engine::new
+
+`pub fn new(config: Config) -> Self`
+
+Creates an engine with the given settings (see [Engine](#engine)). One engine can run any number of contexts.
 
 ### Engine::load
 
@@ -233,21 +252,24 @@ The same context can load and run several programs one after another.
 
 ### Engine::run
 
-`pub fn run(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error>`
+`pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, Error>`
 
-Steps the context until it halts, waits or faults:
+Steps the context at most `config.instr_slice` instructions, until it halts, waits, faults or uses up the slice:
 
 - `Ok(Status::Halted)`: the program executed `HLT`. Calling `run` again returns `Halted` at once.
 - `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `run` again to resume after the `WAIT`.
+- `Ok(Status::Yielded)`: `config.instr_slice` instructions ran without halting or waiting. The context keeps its state, and the next `run` continues at `pc`.
 - `Err(Error { pc, kind })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `run` returns `Halted` from then on.
 
 The engine never sleeps itself, so how to pause is up to the host. `vm-thingbot` awaits an embassy `Timer`, so other tasks keep running. `vm-linux` calls `thread::sleep`.
+
+The instruction slice hands control back to the host during a busy loop, so a program without `WAIT` cannot block it. Between slices the host can check a stop request, run another context, or let other tasks run. `vm-thingbot` yields to the embassy executor, and `vm-linux` calls `run` again. Both hosts use an `INSTR_SLICE` of `10_000` instructions.
 
 ## Execution loop
 
 ```
 Engine::run:
-    while not ctx.halted:
+    up to config.instr_slice times, while not ctx.halted:
         Engine::step:
             op = word at pc, pc += 1
             match op
@@ -283,7 +305,7 @@ Native ids are 16-bit. `0x0000 .. 0x7FFF` are common natives: core (`0x0000 .. 0
 
 `NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are in `vm-core/src/runtime/define.rs`.
 
-On ThingBot, `impl Runtime for ThingbotRuntime` in `vm-thingbot/src/runtime.rs` matches the ids, which are constants in the same file and listed in [native_thingbot.md](native_thingbot.md). It has no common natives. `vm-linux` has no natives: `LinuxRuntime::invoke` always returns `BadNative`.
+On ThingBot, `impl Runtime for ThingbotRuntime` in `vm-thingbot/src/runtime.rs` matches the ids, which are constants in the same file and listed in [native_thingbot.md](native_thingbot.md). Both runtimes provide the core `STDIO` natives (see [native_common.md](native_common.md#stdio)). `vm-linux` has no specific natives.
 
 Adding a specific native to a host:
 
@@ -325,7 +347,7 @@ There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `Co
 
 ## Errors and halting
 
-`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors.
+`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors. `Error` and `ErrorKind` implement `Display` (`division by zero at pc 4`), so every host reports the same messages.
 
 | `ErrorKind`          | Raised by                                       |
 |----------------------|-------------------------------------------------|
@@ -346,4 +368,3 @@ There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `Co
 
 - **Integer overflow:** `ADD`, `SUB` and `MUL` wrap (two's complement), with no error.
 - **Memory:** shared with calls (see [Linear memory](#linear-memory)).
-- **No step budget:** a program that loops without `WAIT` never returns from `run`.
