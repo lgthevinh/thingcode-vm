@@ -7,8 +7,8 @@ use crate::error::{
     ErrorKind::{self, *},
 };
 use crate::op::*;
-use crate::program::Context;
-use crate::runtime::{NATIVE_ID_MAX, Runtime};
+use crate::program::{Context, Image};
+use crate::runtime::{NATIVE_ID_MAX, Runtime, TARGET_ANY};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -26,16 +26,25 @@ impl Engine {
         Self { config }
     }
 
-    pub fn load<'p>(ctx: &mut Context<'p>, prog: &'p [u8]) -> Result<(), ErrorKind> {
-        if !prog.len().is_multiple_of(4) {
-            return Err(BadProgram);
+    pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, _rt: &R, image: &Image<'p>) -> Result<(), ErrorKind> {
+        if image.target != TARGET_ANY && image.target != R::TARGET {
+            return Err(WrongTarget(image.target));
+        }
+        let have = ctx.memory.mem.len();
+        if image.mem_len as usize > have {
+            return Err(MemTooSmall {
+                need: image.mem_len,
+                have,
+            });
         }
 
-        ctx.prog = prog;
+        ctx.prog = image.code;
         ctx.pc = 0;
         ctx.sp = 0;
         ctx.call_sp = 0;
         ctx.memory.mem.fill(0);
+        // parse keeps data within mem_len, which fits in mem
+        ctx.memory.mem[..image.data.len()].copy_from_slice(image.data);
         ctx.halted = false;
         Ok(())
     }

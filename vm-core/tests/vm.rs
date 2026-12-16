@@ -1,8 +1,24 @@
 use vm_core::op::*;
-use vm_core::{Config, Context, Engine, Error, ErrorKind, ErrorKind::*, Memory, NATIVE_SPECIFIC_BASE, Runtime, Status};
+use vm_core::{
+    Config, Context, Engine, Error, ErrorKind, ErrorKind::*, Image, MAGIC, Memory, NATIVE_SPECIFIC_BASE, Runtime,
+    Status, TARGET_ANY, VERSION,
+};
 
-fn prog(words: &[i32]) -> &'static [u8] {
-    words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>().leak()
+fn image(target: u16, mem_len: u32, words: &[i32], data: &[u8]) -> Vec<u8> {
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend(VERSION.to_le_bytes());
+    bytes.extend(target.to_le_bytes());
+    bytes.extend(mem_len.to_le_bytes());
+    bytes.extend((code.len() as u32).to_le_bytes());
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(code);
+    bytes.extend(data);
+    bytes
+}
+
+fn prog(words: &[i32]) -> Image<'static> {
+    Image::parse(image(TARGET_ANY, MEM_LEN as u32, words, &[]).leak()).unwrap()
 }
 
 const STACK_LEN: usize = 4;
@@ -17,10 +33,13 @@ fn engine(instr_slice: u32) -> Engine {
 #[derive(Default)]
 struct Rt(Vec<(i32, i32)>);
 
+const TARGET: u16 = 7;
 const RECORD: i32 = NATIVE_SPECIFIC_BASE;
 const FAIL: i32 = NATIVE_SPECIFIC_BASE + 1;
 
 impl Runtime for Rt {
+    const TARGET: u16 = TARGET;
+
     fn allocate(&mut self) -> Memory<'static> {
         Memory {
             stack: vec![0; STACK_LEN].leak(),
@@ -49,7 +68,7 @@ fn stack<'c>(ctx: &'c Context) -> &'c [i32] {
 fn run(words: &[i32]) -> (Result<Status, Error>, Context<'static>, Rt) {
     let mut rt = Rt::default();
     let mut ctx = Context::new(rt.allocate());
-    Engine::load(&mut ctx, prog(words)).unwrap();
+    Engine::load(&mut ctx, &rt, &prog(words)).unwrap();
     let res = engine(INSTR_SLICE).run(&mut ctx, &mut rt);
     (res, ctx, rt)
 }
@@ -121,7 +140,7 @@ fn instr_slice_yields_and_resumes() {
     let (res, mut ctx, mut rt) = run(&[JMP, 0]);
     assert_eq!(res, Ok(Status::Yielded));
 
-    Engine::load(&mut ctx, prog(&[PSH, 1, PSH, 2, ADD, HLT])).unwrap();
+    Engine::load(&mut ctx, &rt, &prog(&[PSH, 1, PSH, 2, ADD, HLT])).unwrap();
     assert_eq!(engine(2).run(&mut ctx, &mut rt), Ok(Status::Yielded));
     assert_eq!((ctx.pc, stack(&ctx)), (4, &[1, 2][..]));
     assert_eq!(engine(2).run(&mut ctx, &mut rt), Ok(Status::Halted));
@@ -129,17 +148,59 @@ fn instr_slice_yields_and_resumes() {
 }
 
 #[test]
-fn load_validates_and_clears() {
+fn parse_rejects_bad_images() {
+    let ok = image(TARGET_ANY, 4, &[HLT], &[1]);
+    let with = |at: usize, byte: u8| {
+        let mut bytes = ok.clone();
+        bytes[at] = byte;
+        bytes
+    };
+    let cases: [(Vec<u8>, ErrorKind); 6] = [
+        (ok[..10].to_vec(), BadImage),
+        (with(0, b'X'), BadImage),
+        (with(4, 2), BadVersion(2)),
+        (with(12, 3), BadImage),
+        ([&ok[..], &[0]].concat(), BadImage),
+        (image(TARGET_ANY, 1, &[HLT], &[1, 2]), BadImage),
+    ];
+
+    assert!(Image::parse(&ok).is_ok());
+    for (bytes, kind) in cases {
+        assert_eq!(Image::parse(&bytes).err(), Some(kind), "{bytes:?}");
+    }
+}
+
+#[test]
+fn load_checks_target_and_memory_then_copies_data() {
     let mut rt = Rt::default();
     let mut ctx = Context::new(rt.allocate());
-    assert_eq!(Engine::load(&mut ctx, &[0, 0, 0]), Err(BadProgram));
+    let load = |ctx: &mut Context<'static>, rt: &Rt, bytes: Vec<u8>| {
+        Engine::load(ctx, rt, &Image::parse(bytes.leak()).unwrap())
+    };
+
+    assert_eq!(
+        load(&mut ctx, &rt, image(TARGET + 1, 4, &[HLT], &[])),
+        Err(WrongTarget(TARGET + 1))
+    );
+    assert_eq!(
+        load(&mut ctx, &rt, image(TARGET, MEM_LEN as u32 + 1, &[HLT], &[])),
+        Err(MemTooSmall {
+            need: MEM_LEN as u32 + 1,
+            have: MEM_LEN
+        })
+    );
     assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Halted));
 
-    Engine::load(&mut ctx, prog(&[PSH, 0, PSH, -1, MSTORE32, PSH, 3, HLT])).unwrap();
+    load(&mut ctx, &rt, image(TARGET, 8, &[PSH, 4, PSH, -1, MSTORE32, HLT], &[])).unwrap();
     engine(INSTR_SLICE).run(&mut ctx, &mut rt).unwrap();
-    Engine::load(&mut ctx, prog(&[PSH, 0, MLOAD32, HLT])).unwrap();
+    load(
+        &mut ctx,
+        &rt,
+        image(TARGET, 8, &[PSH, 0, MLOAD32, PSH, 4, MLOAD32, HLT], &[1, 2, 3, 4]),
+    )
+    .unwrap();
     engine(INSTR_SLICE).run(&mut ctx, &mut rt).unwrap();
-    assert_eq!(stack(&ctx), [0]);
+    assert_eq!(stack(&ctx), [0x0403_0201, 0]);
 }
 
 #[test]

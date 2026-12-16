@@ -14,6 +14,7 @@ A small stack-based virtual machine for ThingBot that runs Thingcode programs, w
 | Doc                                                           | Covers                                                                    |
 |---------------------------------------------------------------|---------------------------------------------------------------------------|
 | [VM spec](docs/specs/vm.md)                                   | Engine / Context / Runtime split, lifecycle, dispatch, natives, memory, errors |
+| [Image spec](docs/specs/image.md)                             | Program image: header, code, data section, targets, loading               |
 | [Opcode spec](docs/specs/opcode.md)                           | Thingcode opcodes: operand, stack effect, behaviour, errors               |
 | [Common native spec](docs/specs/native_common.md)             | Native id ranges, modules, module registry, core natives                  |
 | [Connectivity native spec](docs/specs/native_connectivity.md) | Draft TCP, UDP and BLE natives                                            |
@@ -33,7 +34,7 @@ Requires stable Rust.
 
 ```sh
 cargo test                # vm-core tests
-cargo run -p vm-linux     # Linux host, loads no program until the loader exists
+cargo run -p vm-linux -- prog.tcb   # Linux host, runs a program image
 ```
 
 The ESP32-C3 host is built from its own directory and needs [espflash](https://github.com/esp-rs/espflash):

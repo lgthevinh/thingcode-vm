@@ -31,7 +31,7 @@ The common half is divided by category:
 `NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are defined in `vm-core/src/runtime/define.rs`.
 
 - A program that uses only core natives runs on any runtime.
-- Specific ids are not unique across runtimes: `0x8000` on one runtime and `0x8000` on another can be different functions. Nothing checks which runtime a program was written for yet.
+- Specific ids are not unique across runtimes: `0x8000` on one runtime and `0x8000` on another can be different functions. An image names the runtime it was built for, and `Engine::load` rejects it on any other (see [image.md](image.md#targets)).
 
 ## Modules
 

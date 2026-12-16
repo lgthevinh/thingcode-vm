@@ -83,6 +83,7 @@ The runtime is the board environment that natives act on. `vm-core` defines it a
 
 ```rust
 pub trait Runtime {
+    const TARGET: u16;
     fn allocate(&mut self) -> Memory<'static>;
     fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), ErrorKind>;
 }
@@ -124,7 +125,7 @@ The only data type is the 32-bit signed `i32`. Program words, stack entries and 
 
 ### Thingcode program
 
-A Thingcode program is a byte slice of little-endian `i32` words, addressed by word index. Each opcode takes one word, and its operand, if it has one, takes the next word. There is no header: the slice length is the program length, and must be a multiple of 4. Jump and call targets are word indices.
+A Thingcode program is a sequence of little-endian `i32` words, addressed by word index. Each opcode takes one word, and its operand, if it has one, takes the next word. Jump and call targets are word indices. Programs are shipped as images: a header, the code and the initial memory (see [image.md](image.md)).
 
 ```
 PSH, 2,   // word 0-1
@@ -133,7 +134,7 @@ ADD,      // word 4
 HLT,      // word 5
 ```
 
-There is no program loader yet, so the hosts load no program and `run` returns `Halted` at once.
+`vm-linux` loads an image file named on its command line. `vm-thingbot` loads no program yet, so `run` returns `Halted` at once.
 
 ### Registers
 
@@ -167,7 +168,7 @@ Held by the engine.
 
   It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `ErrorKind::BadMem`. A negative `ptr` or `len` is out of range too, so a native passes the values it popped as they are.
 - Words are 32-bit little-endian, and addresses need no alignment.
-- **Cleared on load:** `Engine::load` sets every byte to `0`, so a program never sees the previous program's buffers.
+- **Cleared on load:** `Engine::load` sets every byte to `0`, then copies the image's data section to the start, so a program never sees the previous program's buffers.
 
 ## Source layout
 
@@ -176,7 +177,7 @@ Cargo.toml             workspace: vm-core, vm-linux
 vm-core/
   src/  lib.rs  engine.rs  program.rs  runtime.rs  op.rs  error.rs
         engine/   config.rs
-        program/  context.rs
+        program/  context.rs  image.rs
         runtime/  define.rs  memory.rs
   tests/vm.rs
 vm-linux/
@@ -193,6 +194,7 @@ vm-thingbot/           not in the workspace, built from its own directory
 | `vm-core/src/engine.rs`                | `Engine`: load/run, push/pop/mem, `step` with one `match` arm per opcode; `Status` |
 | `vm-core/src/engine/config.rs`         | `Config`: `instr_slice`                                                            |
 | `vm-core/src/program/context.rs`       | `Context` and `Context::new`                                                       |
+| `vm-core/src/program/image.rs`         | `Image`, `Image::parse`: the program image format                                  |
 | `vm-core/src/op.rs`                    | Opcode constants                                                                   |
 | `vm-core/src/runtime.rs`               | `Runtime` trait: `allocate`, `invoke`                                              |
 | `vm-core/src/runtime/define.rs`        | Native id ranges                                                                   |
@@ -215,7 +217,7 @@ vm-thingbot/           not in the workspace, built from its own directory
 ```rust
 let engine = Engine::new(Config { instr_slice: INSTR_SLICE });
 let mut ctx = Context::new(runtime.allocate());
-Engine::load(&mut ctx, prog)?;
+Engine::load(&mut ctx, &runtime, &Image::parse(&bytes)?)?;
 
 loop {
     match engine.run(&mut ctx, &mut runtime) {
@@ -241,12 +243,12 @@ Creates an engine with the given settings (see [Engine](#engine)). One engine ca
 
 ### Engine::load
 
-`pub fn load<'p>(ctx: &mut Context<'p>, prog: &'p [u8]) -> Result<(), ErrorKind>`
+`pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, rt: &R, image: &Image<'p>) -> Result<(), ErrorKind>`
 
-Returns `ErrorKind::BadProgram` if the length is not a multiple of 4. Otherwise it sets the program and resets the context:
+Loads a parsed image (see [image.md](image.md)). It returns `WrongTarget` if the image is for another runtime and `MemTooSmall` if it needs more memory than the context has; the context is then unchanged. Otherwise it resets the context:
 
-- `pc`, `sp` and `call_sp` are `0`.
-- Every byte of `mem` is set to `0`. The stacks need no clearing, since `sp` and `call_sp` are `0`.
+- `prog` is the image's code; `pc`, `sp` and `call_sp` are `0`.
+- Every byte of `mem` is set to `0`, then the data section is copied to its start. The stacks need no clearing, since `sp` and `call_sp` are `0`.
 
 The same context can load and run several programs one after another.
 
@@ -351,7 +353,8 @@ There is no heap: `esp-alloc` is not used. The VM memory is zero-initialized `Co
 
 | `ErrorKind`          | Raised by                                       |
 |----------------------|-------------------------------------------------|
-| `BadProgram`         | `Engine::load`, length not a multiple of 4      |
+| `BadImage`, `BadVersion` | `Image::parse` (see [image.md](image.md#errors)) |
+| `WrongTarget`, `MemTooSmall` | `Engine::load` (see [image.md](image.md#errors)) |
 | `BadOpcode(op)`      | `Engine::step`, unknown opcode                  |
 | `PcOutOfRange`       | Fetch past the end, or a negative jump/call target |
 | `StackOverflow`      | Any push onto a full operand stack              |

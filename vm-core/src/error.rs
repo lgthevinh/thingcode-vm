@@ -2,7 +2,10 @@ use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    BadProgram,
+    BadImage,
+    BadVersion(u16),
+    WrongTarget(u16),
+    MemTooSmall { need: u32, have: usize },
     BadOpcode(i32),
     PcOutOfRange,
     StackOverflow,
@@ -19,7 +22,12 @@ pub enum ErrorKind {
 impl fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::BadProgram => write!(f, "program length is not a multiple of 4 bytes"),
+            Self::BadImage => write!(f, "not a valid Thingcode image"),
+            Self::BadVersion(v) => write!(f, "image format version {v} is not supported"),
+            Self::WrongTarget(t) => write!(f, "image is built for target {t}, not this runtime"),
+            Self::MemTooSmall { need, have } => {
+                write!(f, "program needs {need} bytes of memory, the runtime has {have}")
+            }
             Self::BadOpcode(op) => write!(f, "bad opcode {op}"),
             Self::PcOutOfRange => write!(f, "pc is outside the program"),
             Self::StackOverflow => write!(f, "operand stack overflow"),

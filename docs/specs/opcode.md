@@ -259,7 +259,6 @@ A fault halts the VM: `Engine::run` returns `Err(Error { pc, kind })`, where `pc
 
 | `ErrorKind`          | Trigger                                                       |
 |----------------------|---------------------------------------------------------------|
-| `BadProgram`         | `Engine::load` with a length that is not a multiple of 4 bytes    |
 | `BadOpcode(op)`      | Opcode value with no meaning                                  |
 | `PcOutOfRange`       | Fetch past the end of the program, or a negative jump target  |
 | `StackOverflow`      | Push onto a full operand stack                                |

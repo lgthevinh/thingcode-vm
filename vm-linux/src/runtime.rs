@@ -1,4 +1,4 @@
-use vm_core::{Context, ERR_AGAIN, Engine, ErrorKind, Memory, PRINT_INT, PRINT_STR, READ_STR, Runtime};
+use vm_core::{Context, ERR_AGAIN, Engine, ErrorKind, Memory, PRINT_INT, PRINT_STR, READ_STR, Runtime, TARGET_LINUX};
 
 pub struct LinuxRuntime;
 
@@ -7,6 +7,8 @@ const CALL_DEPTH: usize = 64;
 const MEM_LEN: usize = 4096;
 
 impl Runtime for LinuxRuntime {
+    const TARGET: u16 = TARGET_LINUX;
+
     fn allocate(&mut self) -> Memory<'static> {
         Memory {
             stack: vec![0; STACK_LEN].leak(),

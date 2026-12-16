@@ -2,6 +2,7 @@ use log::{error, info};
 use static_cell::ConstStaticCell;
 use vm_core::{
     Context, ERR_AGAIN, Engine, ErrorKind, Memory, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR, Runtime,
+    TARGET_THINGBOT,
 };
 
 use crate::thingbot::{Actuator, ActuatorError, Thingbot};
@@ -31,6 +32,8 @@ impl ThingbotRuntime {
 }
 
 impl Runtime for ThingbotRuntime {
+    const TARGET: u16 = TARGET_THINGBOT;
+
     fn allocate(&mut self) -> Memory<'static> {
         Memory {
             stack: STACK.take(),
