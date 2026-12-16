@@ -1,10 +1,11 @@
 # thingbot-vm
 
-A small stack-based virtual machine for ThingBot that runs Thingcode programs, on an ESP32-C3 (WT32C3-S5) with ESP-IDF.
+A small stack-based virtual machine for ThingBot that runs Thingcode programs, written in Rust. It runs bare metal on an ESP32-C3 (WT32C3-S5) and on generic Linux.
 
 ## Table of Contents
 
 - [Docs](#docs)
+- [Layout](#layout)
 - [Build](#build)
 - [License](#license)
 
@@ -18,13 +19,30 @@ A small stack-based virtual machine for ThingBot that runs Thingcode programs, o
 | [Connectivity native spec](docs/specs/native_connectivity.md) | Draft TCP, UDP and BLE natives                                            |
 | [ThingBot native spec](docs/specs/native_thingbot.md)         | ThingBot natives for `INVOKE_NATIVE`, PCA9685 channel map                 |
 
+## Layout
+
+| Crate      | What                                                         |
+|------------|--------------------------------------------------------------|
+| `vm-core`  | `no_std` VM: engine, opcodes, natives interface, tests       |
+| `vm-linux` | Linux host                                                   |
+| `vm-esp32` | ThingBot host: esp-hal + embassy, PCA9685 actuators          |
+
 ## Build
 
-Requires ESP-IDF v6.0.
+Requires stable Rust.
 
 ```sh
-idf.py set-target esp32c3
-idf.py build flash monitor
+cargo test                # vm-core tests
+cargo run -p vm-linux     # run the built-in program on Linux
+```
+
+The ESP32-C3 host is built from its own directory and needs [espflash](https://github.com/esp-rs/espflash):
+
+```sh
+rustup target add riscv32imc-unknown-none-elf
+cargo install espflash --locked
+cd vm-esp32
+cargo run --release       # build, flash and monitor
 ```
 
 ## License

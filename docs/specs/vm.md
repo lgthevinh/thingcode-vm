@@ -1,6 +1,12 @@
 # Virtual machine Specifications
 
-Stack-based VM that runs Thingcode programs on ThingBot (ESP32-C3). It is split in three parts: the **Engine** interprets the program, the **Runtime** is the board environment that natives act on, and the **Vm** ties them together and is what `main` uses. The core (`vm/`) has no hardware or FreeRTOS dependencies. Board-specific code lives in `main/native/`: the runtime and its natives, called with `INVOKE_NATIVE`, on top of the hardware layer in `main/native/board/`. Opcode semantics are specified in [opcode.md](opcode.md).
+Stack-based VM that runs Thingcode programs. It is split in three parts:
+
+- The **Engine** interprets the program.
+- The **Runtime** is the board environment that natives act on.
+- The **Vm** ties a program, an engine and the native tables together. One `Vm` is one *instance*: one program running on its own engine.
+
+The core crate `vm-core` is `no_std`, has no hardware dependencies, and is tested on the host. Each platform is a **host** crate that embeds it and provides the runtime and its natives, called with `INVOKE_NATIVE`: `vm-esp32` for ThingBot (ESP32-C3) and `vm-linux` for generic Linux. Opcode semantics are specified in [opcode.md](opcode.md).
 
 ## Table of Contents
 
@@ -17,9 +23,9 @@ Stack-based VM that runs Thingcode programs on ThingBot (ESP32-C3). It is split 
   - [Linear memory](#linear-memory)
 - [Source layout](#source-layout)
 - [Lifecycle](#lifecycle)
-  - [vm_init](#vm_init)
-  - [vm_load](#vm_load)
-  - [vm_run](#vm_run)
+  - [Vm::new](#vmnew)
+  - [Vm::load](#vmload)
+  - [Vm::run](#vmrun)
 - [Execution loop](#execution-loop)
 - [Dispatch](#dispatch)
 - [Natives](#natives)
@@ -34,238 +40,223 @@ Stack-based VM that runs Thingcode programs on ThingBot (ESP32-C3). It is split 
 ## Architecture
 
 ```
-vm_t ──owns──▶ prog, engine_t
-  │
-  ├──points to──▶ common, specific native tables
-  └──points to──▶ runtime_t (board)
+Vm<'p, R> ──owns──▶ prog: &'p [u8], Engine, Natives<R>
 
-vm_run ──▶ engine_step(engine, prog, common, specific, runtime)
-                └─ INVOKE_NATIVE id ──▶ fn(engine, runtime)
+vm.run(&mut runtime) ──▶ engine.step(prog, natives, runtime)
+                              └─ INVOKE_NATIVE id ──▶ native(&mut engine, &mut runtime)
 ```
 
 ### Vm
 
-`vm_t` (`vm/vm.h`) is the facade. It holds the program and the engine, points to the two native tables, and to the runtime. It exposes `vm_init`, `vm_load` and `vm_run`, and passes the runtime to the engine on every step.
+`Vm<'p, R>` (`vm-core/src/vm.rs`) is the instance. It holds the program, the engine and the native tables of runtime type `R`, and exposes `new`, `load`, `run` and `engine`.
 
-```c
-typedef struct {
-    const int *prog;                // program being run
-    const native_table_t *common;   // natives every runtime provides, ids below NATIVE_SPECIFIC_BASE
-    const native_table_t *specific; // natives of this runtime only, ids from NATIVE_SPECIFIC_BASE
-    engine_t engine;
-    runtime_t *runtime;             // board environment, passed to every native
-} vm_t;
+```rust
+pub struct Vm<'p, R: 'static> {
+    prog: &'p [u8],
+    natives: Natives<R>,
+    engine: Engine,
+    halted: bool,
+}
 ```
 
-The runtime is held by pointer: its contents are defined by the board, so `vm.h` cannot embed it without depending on the board.
+The runtime is not owned: `run` borrows it for each call, so several instances can share one board later.
 
 ### Engine
 
-`engine_t` (`vm/engine/engine.h`) is the interpreter only. It holds the registers, the operand stack, the call stack, the globals and linear memory, and executes one instruction per `engine_step`. It exposes `engine_push` and `engine_pop` so natives can reach the operand stack. It knows nothing about the board.
+`Engine` (`vm-core/src/engine.rs`) is the interpreter and the execution state of one program. It holds the registers, the operand stack, the call stack, the globals and linear memory, and executes one instruction per step. Natives reach it through `push`, `pop` and `mem`. It knows nothing about the board.
 
-```c
-struct engine_t {
-    int pc;                        // index of the next slot to fetch
-    int sp;                        // index of the operand stack top, -1 when empty
-    int stack[VM_STACK_LEN];       // operand stack
-    int call_sp;                   // index of the call stack top, -1 when empty
-    int call_stack[VM_CALL_DEPTH]; // return addresses
-    int global[VM_GLOBAL_SLOT];    // global slots
-    uint8_t mem[VM_MEM_LEN];       // linear memory
-    EngineStatus status;           // halted, running or waiting
-    int wait_ms;                   // pause requested by the last WAIT
-};
+```rust
+pub struct Engine {
+    pc: usize,                     // word index of the next instruction
+    stack: [i32; STACK_LEN],       // operand stack
+    sp: usize,                     // number of values on the operand stack
+    calls: [usize; CALL_DEPTH],    // return addresses
+    call_sp: usize,                // number of active calls
+    globals: [i32; GLOBAL_SLOTS],  // global slots
+    mem: [u8; MEM_LEN],            // linear memory
+}
 ```
 
-| Constant         | Value | Meaning              |
-|------------------|------:|----------------------|
-| `VM_STACK_LEN`   | 256   | Operand stack slots  |
-| `VM_GLOBAL_SLOT` | 256   | Global slots, 1 KB   |
-| `VM_CALL_DEPTH`  | 64    | Maximum nested calls |
-| `VM_MEM_LEN`     | 4096  | Linear memory bytes  |
-
-| `EngineStatus`   | Meaning                                                         |
-|------------------|-----------------------------------------------------------------|
-| `ENGINE_HALTED`  | Stopped by `HLT` or an error. `0`, so a zeroed engine is halted |
-| `ENGINE_RUNNING` | Executing instructions                                          |
-| `ENGINE_WAITING` | Paused by `WAIT` for `wait_ms`, resumed by the next `vm_run`    |
+| Constant       | Value | Meaning              |
+|----------------|------:|----------------------|
+| `STACK_LEN`    | 256   | Operand stack slots  |
+| `GLOBAL_SLOTS` | 256   | Global slots, 1 KB   |
+| `CALL_DEPTH`   | 64    | Maximum nested calls |
+| `MEM_LEN`      | 4096  | Linear memory bytes  |
 
 ### Runtime
 
-`runtime_t` is the board environment that natives act on, and the context passed to every native. The core only declares the name, together with `NativeFn`, `native_table_t` and the id ranges, in `vm/runtime/runtime.h`, and never reads it. The board defines its contents. On ThingBot (`native/native.h`):
+The runtime is the board environment that natives act on, and the context passed to every native. `vm-core` only knows it as the type parameter `R` and never reads it. Each host defines it:
 
-```c
-struct runtime_t {
-    io_t io;          // I2C bus, SPI host, GPIO pin masks
-    act_handle_t act; // PCA9685
-};
-```
+| Host       | Runtime | Holds                      |
+|------------|---------|----------------------------|
+| `vm-esp32` | `Act`   | The PCA9685 on I2C0        |
+| `vm-linux` | `()`    | Nothing, there is no board |
 
-`main` creates the buses, initializes `io` and `act`, and passes `&runtime` to `vm_init`. The VM never creates or frees hardware resources.
+The host creates the hardware, builds the runtime and passes `&mut runtime` to every `run`. The VM never creates or frees hardware resources.
 
 ### Word
 
-The only data type is the C `int`, which is 32-bit signed on the ESP32-C3. Program slots, stack entries, globals and return addresses are all `int`. Comparisons produce `1` or `0`, and `JNZ` treats any non-zero value as true.
+The only data type is the 32-bit signed `i32`. Program words, stack entries and globals are all `i32`. Comparisons produce `1` or `0`, and `JNZ` treats any non-zero value as true.
 
 ### Thingcode program
 
-A Thingcode program is a `const int` array, addressed by slot index. Each opcode takes one slot, and its operand, if it has one, takes the next slot. There is no header and no length, so a program ends where its `HLT` is executed. Jump and call targets are slot indices.
+A Thingcode program is a byte slice of little-endian `i32` words, addressed by word index. Each opcode takes one word, and its operand, if it has one, takes the next word. There is no header: the slice length is the program length, and must be a multiple of 4. Jump and call targets are word indices.
 
-```c
-const int prog[] = {
-    PSH, 2,   // slot 0-1
-    PSH, 3,   // slot 2-3
-    ADD,      // slot 4
-    HLT,      // slot 5
-};
+In Rust, the `program!` macro encodes words into a `&'static [u8]` at compile time:
+
+```rust
+use vm_core::op::*;
+
+let prog = program![
+    PSH, 2,   // word 0-1
+    PSH, 3,   // word 2-3
+    ADD,      // word 4
+    HLT,      // word 5
+];
 ```
 
 ### Registers
 
 Held by the engine.
 
-| Register  | Holds                                                                |
-|-----------|----------------------------------------------------------------------|
-| `pc`      | Index of the next code slot to fetch                                 |
-| `sp`      | Index of the operand stack top, `-1` when empty                      |
-| `call_sp` | Index of the call stack top, `-1` when empty                         |
-| `status`  | `vm_run` steps while `ENGINE_RUNNING`, set by `HLT`, `WAIT` or error |
-| `wait_ms` | Pause requested by the last `WAIT`, read by the caller of `vm_run`   |
+| Register  | Holds                                 |
+|-----------|---------------------------------------|
+| `pc`      | Word index of the next instruction    |
+| `sp`      | Number of values on the operand stack |
+| `call_sp` | Number of active calls                |
 
 ### Operand stack
 
-`stack` holds the values that opcodes work on. It grows upward: a push writes `stack[++sp]` and a pop reads `stack[sp--]`. Arithmetic, comparison opcodes and natives pop their inputs and push their result. Bounds are not checked (see [Limitations](#limitations)).
+`stack` holds the values that opcodes work on. A push writes `stack[sp]` and increments `sp`; a pop decrements `sp` and reads `stack[sp]`. Arithmetic, comparison opcodes and natives pop their inputs and push their result. Pushing onto a full stack or popping an empty one is an error.
 
 ### Globals
 
-`global` is a single flat array of 256 slots (1 KB), accessed by index with `GLOAD` and `GSTORE`. The index is bounds-checked.
+`globals` is a single flat array of 256 slots (1 KB), accessed by index with `GLOAD` and `GSTORE`. The index is bounds-checked.
 
 - **Global to the program:** there are no per-call frames, so a callee writing `global[idx]` overwrites the caller's value.
-- **Cleared on load:** `vm_load` sets every slot to `0`.
+- **Cleared on load:** `Vm::load` sets every slot to `0`.
 
 ### Call stack
 
-`call_stack` holds return addresses only: no arguments, globals or saved `sp`. `CALL` pushes the index of the slot after its operand and jumps; `RET` pops it back into `pc`. Overflow and underflow are checked. Arguments and return values pass through the operand stack.
-
+`calls` holds return addresses only: no arguments, globals or saved `sp`. `CALL` pushes the index of the word after its operand and jumps; `RET` pops it back into `pc`. Overflow and underflow are checked. Arguments and return values pass through the operand stack.
 
 ### Linear memory
 
-`mem` is a byte array of `VM_MEM_LEN` (4096) bytes, the WASM model: flat, with no paging or address translation. Every access is bounds-checked, so a program cannot reach anything outside it.
+`mem` is a byte array of `MEM_LEN` (4096) bytes, the WASM model: flat, with no paging or address translation. Every access is bounds-checked, so a program cannot reach anything outside it.
 
 - Programs access it with `MLOAD8`, `MSTORE8`, `MLOAD32` and `MSTORE32` (see [opcode.md](opcode.md#memory)). Constant data, such as names and UUIDs, is written with the same opcodes.
-- Natives get buffers from it as `ptr len` pairs, through `engine_mem`:
+- Natives get buffers from it as `ptr len` pairs, through `Engine::mem`:
 
-  ```c
-  uint8_t *engine_mem(engine_t *e, int ptr, int len);
+  ```rust
+  pub fn mem(&mut self, ptr: i32, len: usize) -> Result<&mut [u8], ErrorKind>;
   ```
 
-  It returns a pointer to `mem[ptr]` when `ptr .. ptr + len - 1` fits in memory and `len >= 0`. Otherwise it logs `bad memory access`, halts the engine and returns `NULL`.
+  It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `ErrorKind::BadMem`.
 - Words are 32-bit little-endian, and addresses need no alignment.
-- **Cleared on load:** `vm_load` sets every byte to `0`, so a program never sees the previous program's buffers.
+- **Cleared on load:** `Vm::load` sets every byte to `0`, so a program never sees the previous program's buffers.
+
 ## Source layout
 
 ```
-main/
-  main.c
-  vm/
-    vm.h  vm.c
-    engine/    engine.h engine.c  handler.h handler.c  opcode.h  error.h
-    runtime/   runtime.h
-  native/
-    native.h  native.c
-    board/     io.h io.c  act.h act.c
+Cargo.toml             workspace: vm-core, vm-linux
+vm-core/
+  src/  lib.rs  vm.rs  engine.rs  native.rs  op.rs  error.rs
+  tests/vm.rs
+vm-linux/
+  src/main.rs
+vm-esp32/              not in the workspace, built from its own directory
+  .cargo/config.toml   riscv32imc-unknown-none-elf, espflash runner
+  src/  main.rs  natives.rs  act.rs
 ```
 
-| Module                   | Role                                                              |
-|--------------------------|-------------------------------------------------------------------|
-| `vm/vm.h/.c`             | Vm facade: `vm_init`, `vm_load`, `vm_run`                         |
-| `vm/engine/engine.h/.c`  | Engine state, fetch/push/pop, `engine_step`                       |
-| `vm/engine/handler.h/.c` | One handler per opcode and the `op_handlers` dispatch table       |
-| `vm/engine/opcode.h`     | `OpCode` enum, `OP_COUNT`                                         |
-| `vm/engine/error.h`      | `Error` enum (not used yet)                                       |
-| `vm/runtime/runtime.h`   | `runtime_t` name, `NativeFn`, `native_table_t`, native id ranges  |
-| `native/native.h/.c`     | ThingBot `runtime_t` contents, natives, `NativeId`, native tables |
-| `native/board/io.h/.c`   | I2C bus, SPI host and GPIO pin masks                              |
-| `native/board/act.h/.c`  | Actuators on the PCA9685                                          |
+| Module                     | Role                                                                     |
+|----------------------------|--------------------------------------------------------------------------|
+| `vm-core/src/lib.rs`       | Public API, `program!` macro                                             |
+| `vm-core/src/vm.rs`        | `Vm` instance: `new`, `load`, `run`; `Status`                            |
+| `vm-core/src/engine.rs`    | `Engine` state, fetch/push/pop/mem, `step` with one `match` arm per opcode |
+| `vm-core/src/op.rs`        | Opcode constants                                                         |
+| `vm-core/src/native.rs`    | `NativeFn`, `Natives`, native id ranges                                  |
+| `vm-core/src/error.rs`     | `Error`, `ErrorKind`                                                     |
+| `vm-core/tests/vm.rs`      | Opcode, error and example program tests                                  |
+| `vm-linux/src/main.rs`     | Linux host: runs a built-in program, `WAIT` with `thread::sleep`         |
+| `vm-esp32/src/main.rs`     | ThingBot host: esp-hal and embassy setup, I2C, async run loop            |
+| `vm-esp32/src/natives.rs`  | ThingBot native ids and table                                            |
+| `vm-esp32/src/act.rs`      | Actuators on the PCA9685, the ThingBot runtime                           |
 
-Nothing in `vm/` includes a `native/`, ESP-IDF driver or FreeRTOS header; the dependency runs one way, from `native/` to `runtime.h` and `engine.h`. `engine.c`, `handler.c` and `native.c` use `esp_log.h` for logging.
+`vm-core` depends only on `log`. The dependency runs one way, from the hosts to `vm-core`.
+
+`vm-esp32` is excluded from the workspace because Cargo reads `.cargo/config.toml` from the directory it runs in: a workspace-wide config would force the ESP32 target onto `vm-core` and `vm-linux`.
 
 ## Lifecycle
 
-```c
-static runtime_t runtime;
-static vm_t vm;
+```rust
+let mut vm = Vm::new(NATIVES);
+vm.load(prog)?;
 
-vm_init(&vm, &runtime, &thingbot_common, &thingbot_specific);
-vm_load(&vm, prog);
-
-while (vm_run(&vm) == ENGINE_WAITING) {
-    vTaskDelay(pdMS_TO_TICKS(vm.engine.wait_ms));
+loop {
+    match vm.run(&mut runtime) {
+        Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
+        Ok(Status::Halted) => break,
+        Err(e) => break, // e.kind at e.pc
+    }
 }
 ```
 
-### vm_init
+### Vm::new
 
-`void vm_init(vm_t *vm, runtime_t *runtime, const native_table_t *common, const native_table_t *specific)`
+`pub const fn new(natives: Natives<R>) -> Self`
 
-Stores the runtime and its two native tables (see [Natives](#natives)). Called once before the first load.
+Stores the runtime's native tables (see [Natives](#natives)). Nothing is loaded yet, so `run` returns `Status::Halted`.
 
-### vm_load
+### Vm::load
 
-`void vm_load(vm_t *vm, const int *prog)`
+`pub fn load(&mut self, prog: &'p [u8]) -> Result<(), ErrorKind>`
 
-Sets `prog` and resets the engine to a fresh start:
+Returns `ErrorKind::BadProgram` if the length is not a multiple of 4. Otherwise it sets the program and resets the engine to a fresh start:
 
-- `pc = 0`, `sp = -1`, `call_sp = -1`, `status = ENGINE_RUNNING`
-- every slot of `global` and every byte of `mem` is set to `0`
-- the runtime and the native tables are kept.
+- `pc`, `sp` and `call_sp` are `0`.
+- Every slot of `globals` and every byte of `mem` is set to `0`.
+- The native tables are kept.
 
-The same `vm_t` can load and run several programs one after another.
+The same `Vm` can load and run several programs one after another.
 
-### vm_run
+### Vm::run
 
-`EngineStatus vm_run(vm_t *vm)`
+`pub fn run(&mut self, rt: &mut R) -> Result<Status, Error>`
 
-Steps the engine until it halts or waits, and returns the status:
+Steps the engine until it halts, waits or faults:
 
-- `ENGINE_HALTED`: the program ended with `HLT` or an error. Calling `vm_run` again returns `ENGINE_HALTED` at once.
-- `ENGINE_WAITING`: the program executed `WAIT`. The caller pauses for `vm.engine.wait_ms`, then calls `vm_run` again to resume after the `WAIT`.
+- `Ok(Status::Halted)`: the program executed `HLT`. Calling `run` again returns `Halted` at once.
+- `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `run` again to resume after the `WAIT`.
+- `Err(Error { pc, kind })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `run` returns `Halted` from then on.
 
-The engine never sleeps itself, so how to pause is up to the caller. On ThingBot, `main` blocks the task with `vTaskDelay`, so the idle task and watchdog keep running.
+The engine never sleeps itself, so how to pause is up to the host. `vm-esp32` awaits an embassy `Timer`, so other tasks keep running. `vm-linux` calls `thread::sleep`.
 
 ## Execution loop
 
 ```
-vm_run:
-    while status == RUNNING:
-        engine_step:
-            opcode = prog[pc++]
-            dispatch(opcode)
+Vm::run:
+    while not halted:
+        Engine::step:
+            op = word at pc, pc += 1
+            match op
 ```
 
-- Handlers that take an operand fetch it with `engine_fetch`, which also advances `pc`.
-- After a handler returns, `pc` points at the next instruction unless the handler changed it (`JMP`, `JNZ`, `CALL`, `RET`).
-- Log lines report `pc` as the index of the instruction being executed: `pc - 1` for opcodes without an operand, `pc - 2` for opcodes with one.
+- Opcodes that take an operand fetch it with the same fetch, which also advances `pc`.
+- After an opcode, `pc` points at the next instruction unless the opcode changed it (`JMP`, `JNZ`, `CALL`, `RET`).
+- `Error::pc` is the word index of the instruction that faulted.
+- At `debug` log level, the engine logs `pc`, the opcode and `sp` for every instruction.
 
 ## Dispatch
 
-`engine_step` in `engine.c` dispatches each opcode:
-
-- `INVOKE_NATIVE` is handled by `engine_step` itself, since it is the only opcode that needs the native tables and the runtime (see [Natives](#natives)).
-- Every other opcode goes through `op_handlers` in `handler.c`, a table of `OpHandler` (`void (*)(engine_t *, const int *prog)`) indexed by opcode and sized `OP_COUNT`.
-
-Before calling a handler, `engine_step` checks that:
-
-- `0 <= opcode < OP_COUNT`
-- `op_handlers[opcode]` is not `NULL`
-
-Otherwise it logs `bad opcode` and halts. An opcode declared in `opcode.h` without a table entry fails this check.
+`Engine::step` dispatches each opcode with one `match` on the opcode constants in `op.rs`. Any other value returns `ErrorKind::BadOpcode`.
 
 Adding an opcode:
 
-1. Add it to `OpCode` before `OP_COUNT`.
-2. Write `static void op_<name>(engine_t *e, const int *prog)` in `handler.c`.
-3. Add `[<NAME>] = op_<name>` to `op_handlers`.
+1. Add its constant to `op.rs` with the next free value.
+2. Add its arm to the `match` in `Engine::step`.
+3. Test it in `vm-core/tests/vm.rs`.
 4. Document it in [opcode.md](opcode.md).
 
 Board functions are added as natives instead (see [Natives](#natives)).
@@ -274,11 +265,11 @@ Board functions are added as natives instead (see [Natives](#natives)).
 
 A native is a runtime function that receives the engine and the runtime:
 
-```c
-typedef void (*NativeFn)(engine_t *e, runtime_t *rt);
+```rust
+pub type NativeFn<R> = fn(&mut Engine, &mut R) -> Result<(), ErrorKind>;
 ```
 
-A native is a runtime function that receives the engine and the runtime. It pops its own arguments with `engine_pop`, reaches buffers through `engine_mem`, reaches hardware through `rt`, and halts by setting `e->status = ENGINE_HALTED` on error.
+It pops its own arguments with `Engine::pop`, reaches buffers through `Engine::mem`, and reaches hardware through the runtime. On a runtime failure it logs the cause and returns `ErrorKind::NativeFailed`, which halts the instance.
 
 ### Id ranges
 
@@ -286,27 +277,27 @@ Native ids are 16-bit. `0x0000 .. 0x7FFF` are common natives: core (`0x0000 .. 0
 
 ### Tables
 
-A runtime registers one table per range with `vm_init`:
+A host passes one table per range to `Vm::new`:
 
-```c
-typedef struct {
-    const NativeFn *fns; // fns[i] is id base + i
-    int count;
-} native_table_t;
+```rust
+pub struct Natives<R: 'static> {
+    pub common: &'static [NativeFn<R>],   // common[i] is id i
+    pub specific: &'static [NativeFn<R>], // specific[i] is id NATIVE_SPECIFIC_BASE + i
+}
 ```
 
-Each table is dense from its base: `common->fns[id]` and `specific->fns[id - NATIVE_SPECIFIC_BASE]`. A table with no natives is `{0}`.
+Each table is dense from its base. A table with no natives is `&[]`.
 
-`INVOKE_NATIVE id` picks the table by bit 15, then checks that the index is below `count` and the entry is not `NULL`, and calls `fn(engine, runtime)`. An `id` outside `0 .. 0xFFFF`, past the end of its table, or with no entry logs `bad native id` and halts.
+`INVOKE_NATIVE id` picks the table by bit 15, then checks that the index is inside it, and calls `native(engine, runtime)`. An `id` outside `0 .. 0xFFFF` or past the end of its table returns `ErrorKind::BadNative`.
 
-On ThingBot the tables are `thingbot_common` (empty) and `thingbot_specific`, in `native/native.c`. Ids are defined by `NativeId` in `native/native.h` and listed in [native_thingbot.md](native_thingbot.md).
+On ThingBot the tables are `NATIVES` in `vm-esp32/src/natives.rs`, with no common natives. The ids are constants in the same file and listed in [native_thingbot.md](native_thingbot.md). `vm-linux` has no natives.
 
-Adding a specific native:
+Adding a specific native to a host:
 
-1. Add it to `NativeId` before `NATIVE_END`.
-2. Write `static void native_<name>(engine_t *e, runtime_t *rt)` in `native.c`.
-3. Add `[<NAME> - NATIVE_SPECIFIC_BASE] = native_<name>` to `specific_fns`.
-4. Document it in [native_thingbot.md](native_thingbot.md).
+1. Add its id constant after the last one.
+2. Write `fn <name>(e: &mut Engine, rt: &mut Runtime) -> Result<(), ErrorKind>`.
+3. Append it to `specific`, in id order.
+4. Document it in the host's native spec, e.g. [native_thingbot.md](native_thingbot.md).
 
 Common natives are added for all runtimes at once (see [native_common.md](native_common.md#adding-a-common-native)).
 
@@ -314,68 +305,55 @@ Common natives are added for all runtimes at once (see [native_common.md](native
 
 ### ESP32-C3
 
-Single-core 32-bit RISC-V at up to 160 MHz, with 400 KB of on-chip SRAM (16 KB of it reserved for the flash cache) and 8 KB of RTC SRAM. Code and read-only data run from external flash (`CONFIG_ESPTOOLPY_FLASHSIZE` is 2 MB).
+Single-core 32-bit RISC-V at up to 160 MHz, with 400 KB of on-chip SRAM (16 KB of it reserved for the flash cache) and 8 KB of RTC SRAM. Code and read-only data run from external flash (2 MB).
 
-On the C3, instruction RAM and data RAM share the same SRAM, so RAM-resident code, static data and the heap all come out of one pool. Current build (`idf.py size`):
+`vm-esp32` runs bare metal on esp-hal, with no ESP-IDF or FreeRTOS. On the C3, instruction RAM and data RAM share the same SRAM, so RAM-resident code, static data and the stack all come out of one pool. Current release build (`llvm-size -A`):
 
-| Region                     | Size      |
-|----------------------------|----------:|
-| Usable DRAM                | 321,296 B |
-| IRAM code (`.text`)        | 41,406 B  |
-| Initialized data (`.data`) | 6,925 B   |
-| Zeroed data (`.bss`)       | 5,224 B   |
-| Left for heap              | ~267 KB   |
+| Section                    | Size      | Where |
+|----------------------------|----------:|-------|
+| `.text` (code)             | 45,940 B  | Flash |
+| `.rodata`                  | 15,984 B  | Flash |
+| `.rwtext` (RAM code)       | 3,592 B   | SRAM  |
+| `.data`                    | 2,264 B   | SRAM  |
+| `.bss`                     | 7,036 B   | SRAM  |
+| Stack (rest of DRAM)       | 305,684 B | SRAM  |
 
-Statics such as `vm` and `runtime` go in `.bss`. FreeRTOS task stacks are allocated from the heap when each task is created:
-
-| Task       | Stack  | Config                                   |
-|------------|-------:|------------------------------------------|
-| `app_main` | 3584 B | `CONFIG_ESP_MAIN_TASK_STACK_SIZE`        |
-| Timer      | 2048 B | `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` |
-| Idle       | 1536 B | `CONFIG_FREERTOS_IDLE_TASK_STACKSIZE`    |
-
-Stack overflow checking is off (`CONFIG_STACK_CHECK_NONE`). To measure at runtime, use `esp_get_free_heap_size()` for the heap and `uxTaskGetStackHighWaterMark(NULL)` for the calling task's unused stack.
+There is no heap: `esp-alloc` is not used. The embassy `main` task is a future in static storage, so the `Vm` held across its awaits lives in `.bss`.
 
 ### VM footprint
 
-`vm_t`, including its `engine_t`, is about 6.4 KB on the ESP32-C3:
+`Vm`, including its `Engine`, is about 6.4 KB:
 
 | Part         | Size   |
 |--------------|-------:|
 | `mem`        | 4096 B |
 | `stack`      | 1024 B |
-| `global`     | 1024 B |
-| `call_stack` | 256 B  |
-| Other fields | ~36 B  |
-
-The `app_main` task stack is 3584 B (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`), so `vm_t` and `runtime_t` are declared `static` in `main.c`.
+| `globals`    | 1024 B |
+| `calls`      | 256 B  |
+| Other fields | ~40 B  |
 
 ## Errors and halting
 
-The engine stops when `status` becomes `ENGINE_HALTED`. It halts normally on `HLT`, and on these errors it logs with `ESP_LOGE` and halts:
+`Vm::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(Error { pc, kind })` and the instance halts. The host logs it; the engine itself does not log errors.
 
-| Condition            | Raised by                               |
-|----------------------|-----------------------------------------|
-| Bad opcode           | `engine_step`                           |
-| Bad global index     | `GLOAD`, `GSTORE`                       |
-| Division by zero     | `DIV`, `MOD`                            |
-| Call stack overflow  | `CALL`                                  |
-| Call stack underflow | `RET`                                   |
-| Not implemented      | `INVOKE_STATIC`                         |
-| Bad native id        | `INVOKE_NATIVE`                         |
-| Bad memory access    | `MLOAD*`, `MSTORE*`, `engine_mem`       |
-
-`vm_run` returns `ENGINE_HALTED` in both cases, so the caller cannot tell a normal halt from an error. The `Error` enum in `error.h` is reserved for this and is not used yet.
+| `ErrorKind`          | Raised by                                       |
+|----------------------|-------------------------------------------------|
+| `BadProgram`         | `Vm::load`, length not a multiple of 4          |
+| `BadOpcode(op)`      | `Engine::step`, unknown opcode                  |
+| `PcOutOfRange`       | Fetch past the end, or a negative jump/call target |
+| `StackOverflow`      | Any push onto a full operand stack              |
+| `StackUnderflow`     | Any pop from an empty operand stack             |
+| `BadGlobal(idx)`     | `GLOAD`, `GSTORE`                               |
+| `DivByZero`          | `DIV`, `MOD`                                    |
+| `CallOverflow`       | `CALL`                                          |
+| `CallUnderflow`      | `RET`                                           |
+| `NotImplemented`     | `INVOKE_STATIC`                                 |
+| `BadNative(id)`      | `INVOKE_NATIVE`                                 |
+| `BadMem { ptr, len }`| `MLOAD*`, `MSTORE*`, `Engine::mem`              |
+| `NativeFailed`       | A native whose runtime call failed              |
 
 ## Limitations
 
-These are not checked and lead to undefined behaviour:
-
-- **Operand stack overflow/underflow:** pushing more than `VM_STACK_LEN` values, or popping from an empty stack.
-- **Running past the end of the program:** a path that does not end with `HLT`.
-- **Out-of-range jump/call targets:** `JMP`, `JNZ` and `CALL` set `pc` to any value.
-
-Other behaviour to be aware of:
-
-- **Integer overflow:** `ADD`, `SUB` and `MUL` are plain C `int` with no overflow handling.
+- **Integer overflow:** `ADD`, `SUB` and `MUL` wrap (two's complement), with no error.
 - **Globals:** shared with calls (see [Globals](#globals)).
+- **No step budget:** a program that loops without `WAIT` never returns from `run`.

@@ -29,9 +29,8 @@ def stop():
 
 ## Thingcode program
 
-```c
-// clang-format off
-const int prog[] = {
+```rust
+let prog = program![
     PSH, 1,                        // 0:  M1 forward at 60%
     PSH, 60,
     INVOKE_NATIVE, MOTOR,
@@ -75,20 +74,17 @@ const int prog[] = {
     PSH, 0,
     INVOKE_NATIVE, MOTOR,
     RET,                           // 74
-};
-// clang-format on
+];
 ```
 
 ## How it works
 
 - The stop routine lives after `HLT` at pc 62 and is reached only through `CALL`. `RET` returns to pc 17.
 - `global[0]` holds the angle. The loop runs for 0, 30, … 180 (7 positions), then exits when the angle reaches 210.
-- If a motor turns the wrong way, swap its A/B pair in `motor_ch` in `act.c`.
+- If a motor turns the wrong way, swap its A/B pair in `MOTOR_CH` in `act.rs`.
 
 ## Expected output
 
 Not yet run on hardware. The VM should halt after about 3.2 s (1000 ms drive + 7 × 300 ms sweep + 100 ms beep):
 
-```
-I (...) vm: halt, pc 61
-```
+The host logs `halt, pc 61`. The native calls and waits are checked against a mock runtime in `vm-core/tests/vm.rs`.

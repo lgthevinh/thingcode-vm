@@ -27,7 +27,7 @@ The common half is divided by category:
 | `0x1000 .. 0x1FFF` | Connectivity | `0x10 .. 0x1F` | Runtimes with the hardware, optional |
 | `0x2000 .. 0x7FFF` | Unassigned   | `0x20 .. 0x7F` | -                                    |
 
-`NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are defined in `main/vm/runtime/runtime.h`.
+`NATIVE_SPECIFIC_BASE` (`0x8000`) and `NATIVE_ID_MAX` (`0xFFFF`) are defined in `vm-core/src/native.rs`.
 
 - A program that uses only core natives runs on any runtime.
 - Specific ids are not unique across runtimes: `0x8000` on one runtime and `0x8000` on another can be different functions. Nothing checks which runtime a program was written for yet.
@@ -56,9 +56,9 @@ The current lookup indexes the common table directly by id, so registering a mod
 
 ## Core
 
-No core natives yet. ThingBot registers an empty common table (`thingbot_common`).
+No core natives yet. Every host registers an empty common table.
 
 ## Adding a common native
 
 1. Agree on its id, stack effect and behaviour for all runtimes. Add it to its module's spec at the next free index, or register a new module in [Module registry](#module-registry).
-2. Implement it in every runtime that provides the module. On ThingBot, add it to `thingbot_common` in `main/native/native.c`.
+2. Implement it in every runtime that provides the module. On ThingBot, add it to `common` in `NATIVES` in `vm-esp32/src/natives.rs`.

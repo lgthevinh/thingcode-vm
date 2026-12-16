@@ -13,9 +13,8 @@ halt
 
 ## Thingcode program
 
-```c
-// clang-format off
-const int prog[] = {
+```rust
+let prog = program![
     PSH, 10,    // 0:  x = 10
     GSTORE, 0,  // 2:  global[0] = x
     GLOAD, 0,   // 4:  loop: copy x from global[0] to stack
@@ -28,20 +27,21 @@ const int prog[] = {
     GSTORE, 0,  // 16: pop the value of stack into global[0]
     JMP, 4,     // 18: jump to prog[4]
     HLT,        // 20
-};
-// clang-format on
+];
 ```
 
 ## How it works
 
 - `x` goes 10 → 50 → 250 → 1250. At 1250, `GT` pushes `1`, and `JNZ` jumps to `HLT`.
 - `JNZ` pops the condition and `GT` pops both operands, so the stack is empty at the end and `global[0]` holds `1250`.
-- Globals are only cleared by the next `vm_load`, so `global[0]` is still `1250` after the program halts.
+- Globals are only cleared by the next `Vm::load`, so `global[0]` is still `1250` after the program halts.
 
 ## Expected output
 
+`vm-linux` runs this program (`cargo run -p vm-linux`):
+
 ```
-I (...) vm: halt, pc 20
+[... INFO  vm_linux] halt, pc 20, global[0] = 1250
 ```
 
-With the log level set to debug, each step is also traced (`psh`, `gt`, `jnz`, `mul`, …).
+With `RUST_LOG=debug`, each step is also traced as `pc N op N sp N`.

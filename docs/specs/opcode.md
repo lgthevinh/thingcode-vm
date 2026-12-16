@@ -1,6 +1,6 @@
 # Thingcode Opcode Specification
 
-Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `main/vm/engine/opcode.h` and dispatched by `engine_step` in `main/vm/engine/engine.c` to the handlers in `main/vm/engine/handler.c`. Error codes are defined in `main/vm/engine/error.h`. Runtime functions reached through `INVOKE_NATIVE` are specified in [native_common.md](native_common.md) and, for ThingBot, [native_thingbot.md](native_thingbot.md).
+Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `vm-core/src/op.rs` and executed by `Engine::step` in `vm-core/src/engine.rs`. Errors are defined by `ErrorKind` in `vm-core/src/error.rs`. Runtime functions reached through `INVOKE_NATIVE` are specified in [native_common.md](native_common.md) and, for ThingBot, [native_thingbot.md](native_thingbot.md).
 
 ## Table of Contents
 
@@ -25,18 +25,16 @@ Thingcode is the bytecode run by the stack-based VM. Opcodes are defined in `mai
 - [Memory](#memory)
   - [MLOAD8](#mload8), [MSTORE8](#mstore8), [MLOAD32](#mload32), [MSTORE32](#mstore32)
 - [Errors](#errors)
-  - [Error codes](#error-codes)
-  - [Current behavior](#current-behavior)
 
 ## Conventions
 
-- A Thingcode program is an array of `int`. Each opcode occupies one slot; its operand (if any) occupies the next slot.
+- A Thingcode program is a sequence of 32-bit little-endian words. Each opcode occupies one word; its operand (if any) occupies the next word.
 - Stack effect notation: `( before -- after )`, top of stack on the right.
 - For binary operators, `a` is the value pushed first and `b` is the value pushed last (top of stack).
 - Comparison results are `1` (true) or `0` (false).
-- `VM_GLOBAL_SLOT` is the number of global slots; valid global indices are `0 .. VM_GLOBAL_SLOT - 1`.
-- `VM_CALL_DEPTH` is the maximum number of nested calls.
-- `VM_MEM_LEN` is the size of linear memory in bytes; valid addresses are `0 .. VM_MEM_LEN - 1`.
+- `GLOBAL_SLOTS` is the number of global slots; valid global indices are `0 .. GLOBAL_SLOTS - 1`.
+- `CALL_DEPTH` is the maximum number of nested calls.
+- `MEM_LEN` is the size of linear memory in bytes; valid addresses are `0 .. MEM_LEN - 1`.
 - New opcodes are only appended: an existing value never changes, so compiled programs stay valid.
 
 ## Opcode Summary
@@ -90,7 +88,7 @@ Pushes an immediate value onto the stack.
 
 ## Arithmetic
 
-Pop `b`, then `a`, push the result. Integer arithmetic; `ADD`, `SUB` and `MUL` have no overflow handling.
+Pop `b`, then `a`, push the result. Integer arithmetic; `ADD`, `SUB` and `MUL` wrap on overflow (two's complement).
 
 ### ADD
 
@@ -173,6 +171,7 @@ Unconditional jump.
 - Operand: `target_pc`
 - Stack effect: `( -- )`
 - Sets `pc = target_pc`.
+- Error: a negative `target_pc` halts the VM. A target past the end halts on the next fetch.
 
 ### JNZ
 
@@ -181,10 +180,11 @@ Conditional jump. The condition is always popped, so loops do not grow the stack
 - Operand: `target_pc`
 - Stack effect: `( cond -- )`
 - Sets `pc = target_pc` if `cond != 0`; otherwise continues with the next instruction.
+- Error: a negative `target_pc` halts the VM.
 
 ## Calls
 
-Return addresses are kept on a separate call stack, up to `VM_CALL_DEPTH` deep. The operand stack and globals are shared between caller and callee: values pushed before `CALL` are visible to the callee, values left on the stack before `RET` are visible to the caller, and a callee writing `global[idx]` overwrites the caller's value.
+Return addresses are kept on a separate call stack, up to `CALL_DEPTH` deep. The operand stack and globals are shared between caller and callee: values pushed before `CALL` are visible to the callee, values left on the stack before `RET` are visible to the caller, and a callee writing `global[idx]` overwrites the caller's value.
 
 ### CALL
 
@@ -193,7 +193,7 @@ Calls a subroutine.
 - Operand: `target_pc`
 - Stack effect: `( -- )`
 - Pushes the address of the next instruction onto the call stack, then sets `pc = target_pc`.
-- Error: calling when the call stack already holds `VM_CALL_DEPTH` entries halts the VM.
+- Error: calling when the call stack already holds `CALL_DEPTH` entries, or a negative `target_pc`, halts the VM.
 
 ### RET
 
@@ -208,16 +208,16 @@ Returns from a subroutine.
 
 Reserved, not implemented yet.
 
-- Error: executing `INVOKE_STATIC` logs `invoke static not implemented` and halts the VM.
+- Error: executing `INVOKE_STATIC` halts the VM with `NotImplemented`.
 
 ### INVOKE_NATIVE
 
-Calls a runtime function from the native tables registered with `vm_init`.
+Calls a runtime function from the native tables passed to `Vm::new`.
 
 - Operand: `id`, a 16-bit native id. `0x0000 .. 0x7FFF` are common natives, the same on every runtime that provides them; `0x8000 .. 0xFFFF` are specific to one runtime (see [native_common.md](native_common.md#id-ranges)).
 - Stack effect: `( args -- )`, depends on the native; each native pops its own arguments
 - Does not touch the call stack.
-- Error: `id` outside `0 .. 0xFFFF`, past the end of its table, or with no entry halts the VM.
+- Error: `id` outside `0 .. 0xFFFF` or past the end of its table halts the VM.
 - Errors raised by the native itself are listed in [native_thingbot.md](native_thingbot.md#errors) for ThingBot.
 
 ## Timing
@@ -228,17 +228,17 @@ Pauses the program.
 
 - Operand: none
 - Stack effect: `( ms -- )`
-- Sets the engine to `ENGINE_WAITING` with `wait_ms = ms`, and `vm_run` returns. The engine does not sleep itself: the caller pauses, then calls `vm_run` again to continue after the `WAIT` (see [vm.md](vm.md#vm_run)).
-- On ThingBot, `main` pauses with `vTaskDelay`, so other tasks and the idle task keep running. Resolution is one FreeRTOS tick (10 ms at `CONFIG_FREERTOS_HZ=100`); `ms` is rounded down to whole ticks.
+- `Vm::run` returns `Status::Waiting(ms)`. The engine does not sleep itself: the host pauses, then calls `run` again to continue after the `WAIT` (see [vm.md](vm.md#vmrun)).
+- On ThingBot, `main` awaits an embassy `Timer`, so other tasks keep running. On Linux, the host calls `thread::sleep`.
 - Negative `ms` is treated as `0`.
 
 ## Memory
 
-Linear memory is a byte array of `VM_MEM_LEN` (4096) bytes in the engine, cleared to zero by `vm_load` (see [vm.md](vm.md#linear-memory)). Natives read and write buffers in it as `ptr len` pairs.
+Linear memory is a byte array of `MEM_LEN` (4096) bytes in the engine, cleared to zero by `Vm::load` (see [vm.md](vm.md#linear-memory)). Natives read and write buffers in it as `ptr len` pairs.
 
 - Words are 32-bit little-endian: the low byte is at the lowest address.
 - Addresses need no alignment.
-- Every access is bounds-checked. An access that does not fit in `0 .. VM_MEM_LEN - 1` halts the VM.
+- Every access is bounds-checked. An access that does not fit in `0 .. MEM_LEN - 1` halts the VM.
 
 ### MLOAD8
 
@@ -247,7 +247,7 @@ Pushes one byte from memory.
 - Operand: none
 - Stack effect: `( addr -- byte )`
 - `byte` is `0 .. 255`.
-- Error: `addr` outside `0 .. VM_MEM_LEN - 1` halts the VM.
+- Error: `addr` outside `0 .. MEM_LEN - 1` halts the VM.
 
 ### MSTORE8
 
@@ -256,7 +256,7 @@ Stores one byte into memory.
 - Operand: none
 - Stack effect: `( addr byte -- )`
 - Stores the low 8 bits of `byte`; the higher bits are ignored.
-- Error: `addr` outside `0 .. VM_MEM_LEN - 1` halts the VM.
+- Error: `addr` outside `0 .. MEM_LEN - 1` halts the VM.
 
 ### MLOAD32
 
@@ -265,7 +265,7 @@ Pushes one word from memory.
 - Operand: none
 - Stack effect: `( addr -- word )`
 - Reads the 4 bytes `addr .. addr + 3` as a signed 32-bit word.
-- Error: `addr` outside `0 .. VM_MEM_LEN - 4` halts the VM.
+- Error: `addr` outside `0 .. MEM_LEN - 4` halts the VM.
 
 ### MSTORE32
 
@@ -274,35 +274,24 @@ Stores one word into memory.
 - Operand: none
 - Stack effect: `( addr word -- )`
 - Writes the 4 bytes `addr .. addr + 3`.
-- Error: `addr` outside `0 .. VM_MEM_LEN - 4` halts the VM.
+- Error: `addr` outside `0 .. MEM_LEN - 4` halts the VM.
 
 ## Errors
 
-### Error codes
+A fault halts the VM: `Vm::run` returns `Err(Error { pc, kind })`, where `pc` is the word index of the faulting instruction. The host logs it. `ErrorKind` is defined in `vm-core/src/error.rs`:
 
-Defined by the `Error` enum in `error.h`.
-
-| Value | Name             | Meaning                                      |
-|------:|------------------|----------------------------------------------|
-| 0     | `SUCCESS`        | No error (0 is reserved for success)         |
-| 1     | `INTERNAL`       | Internal implementation error of the VM      |
-| 2     | `STACK_OVERFLOW` | Stack overflow                               |
-| 3     | `OUT_OF_MEM`     | Out of memory                                |
-| 4     | `UNKNOWN`        | Unknown error                                |
-
-### Current behavior
-
-The VM does not return `Error` codes yet. On the conditions below it logs an error and halts (`status = ENGINE_HALTED`):
-
-| Condition            | Trigger                                                         |
-|----------------------|-----------------------------------------------------------------|
-| Bad opcode           | Opcode value outside the enum, or with no handler               |
-| Bad global index     | `GLOAD` / `GSTORE` with `idx` outside `0 .. VM_GLOBAL_SLOT - 1` |
-| Division by zero     | `DIV` / `MOD` with `b == 0`                                     |
-| Call stack overflow  | `CALL` with `VM_CALL_DEPTH` calls already active                |
-| Call stack underflow | `RET` with no active call                                       |
-| Not implemented      | `INVOKE_STATIC`                                                 |
-| Bad native id        | `INVOKE_NATIVE` with `id` not in the native tables              |
-| Bad memory access    | `MLOAD*` / `MSTORE*` outside `0 .. VM_MEM_LEN - 1`              |
-
-Operand stack overflow/underflow and out-of-range jump/call targets are **not** checked, so `STACK_OVERFLOW` is never raised.
+| `ErrorKind`          | Trigger                                                       |
+|----------------------|---------------------------------------------------------------|
+| `BadProgram`         | `Vm::load` with a length that is not a multiple of 4 bytes    |
+| `BadOpcode(op)`      | Opcode value with no meaning                                  |
+| `PcOutOfRange`       | Fetch past the end of the program, or a negative jump target  |
+| `StackOverflow`      | Push onto a full operand stack (`STACK_LEN` values)           |
+| `StackUnderflow`     | Pop from an empty operand stack                               |
+| `BadGlobal(idx)`     | `GLOAD` / `GSTORE` with `idx` outside `0 .. GLOBAL_SLOTS - 1` |
+| `DivByZero`          | `DIV` / `MOD` with `b == 0`                                   |
+| `CallOverflow`       | `CALL` with `CALL_DEPTH` calls already active                 |
+| `CallUnderflow`      | `RET` with no active call                                     |
+| `NotImplemented`     | `INVOKE_STATIC`                                               |
+| `BadNative(id)`      | `INVOKE_NATIVE` with `id` not in the native tables            |
+| `BadMem { ptr, len }`| `MLOAD*` / `MSTORE*` outside `0 .. MEM_LEN - 1`               |
+| `NativeFailed`       | A native whose runtime call failed                            |

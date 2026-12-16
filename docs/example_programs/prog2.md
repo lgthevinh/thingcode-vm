@@ -17,9 +17,8 @@ halt
 
 ## Thingcode program
 
-```c
-// clang-format off
-const int prog[] = {
+```rust
+let prog = program![
     PSH, 3,                        // 0:  count = 3
     GSTORE, 0,                     // 2:  global[0] = count
     PSH, 1,                        // 4:  loop: LED 1 on
@@ -43,8 +42,7 @@ const int prog[] = {
     GLOAD, 0,                      // 37: loop while count != 0
     JNZ, 4,
     HLT,                           // 41
-};
-// clang-format on
+];
 ```
 
 ## How it works
@@ -56,7 +54,4 @@ const int prog[] = {
 
 The VM halts about 1.2 s after start (6 × 200 ms):
 
-```
-I (253) main_task: Calling app_main()
-I (1463) vm: halt, pc 41
-```
+`vm-esp32` runs this program and logs `halt, pc 41`. It is also checked against a mock runtime in `vm-core/tests/vm.rs`.
