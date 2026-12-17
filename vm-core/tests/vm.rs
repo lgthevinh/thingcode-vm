@@ -1,7 +1,7 @@
 use vm_core::op::*;
 use vm_core::{
     Config, Context, Engine, EngineError, Fault, Fault::*, Image, ImageError, LoadError, Loader, MAGIC, Memory,
-    NATIVE_SPECIFIC_BASE, Runtime, Status, TARGET_ANY, VERSION, read_image,
+    NATIVE_SPECIFIC_BASE, Runtime, Status, TARGET_ANY, VERSION,
 };
 
 fn image(target: u16, mem_len: u32, words: &[i32], data: &[u8]) -> Vec<u8> {
@@ -51,7 +51,7 @@ impl Runtime for Rt {
     fn invoke(&mut self, id: i32, ctx: &mut Context) -> Result<(), Fault> {
         match id {
             RECORD => {
-                let arg = Engine::pop(ctx)?;
+                let arg = ctx.pop()?;
                 self.0.push((id, arg));
                 Ok(())
             }
@@ -67,9 +67,8 @@ fn stack<'c>(ctx: &'c Context) -> &'c [i32] {
 
 fn run(words: &[i32]) -> (Result<Status, EngineError>, Context<'static>, Rt) {
     let mut rt = Rt::default();
-    let mut ctx = Context::new(rt.allocate());
-    Engine::load(&mut ctx, &rt, &prog(words)).unwrap();
-    let res = engine(INSTR_SLICE).run(&mut ctx, &mut rt);
+    let mut ctx = Context::new(rt.allocate(), &rt, &prog(words)).unwrap();
+    let res = engine(INSTR_SLICE).exec(&mut ctx, &mut rt);
     (res, ctx, rt)
 }
 
@@ -106,7 +105,7 @@ fn faults_halt_instead_of_panicking() {
         let (res, mut ctx, mut rt) = run(words);
         assert_eq!(res, Err(EngineError { pc, fault }), "{words:?}");
         assert_eq!(
-            engine(INSTR_SLICE).run(&mut ctx, &mut rt),
+            engine(INSTR_SLICE).exec(&mut ctx, &mut rt),
             Ok(Status::Halted),
             "{words:?} not halted"
         );
@@ -130,20 +129,20 @@ fn overflow_wraps() {
 fn wait_yields_and_resumes() {
     let (res, mut ctx, mut rt) = run(&[PSH, 200, WAIT, PSH, -5, WAIT, PSH, 7, HLT]);
     assert_eq!(res, Ok(Status::Waiting(200)));
-    assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Waiting(0)));
-    assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Halted));
+    assert_eq!(engine(INSTR_SLICE).exec(&mut ctx, &mut rt), Ok(Status::Waiting(0)));
+    assert_eq!(engine(INSTR_SLICE).exec(&mut ctx, &mut rt), Ok(Status::Halted));
     assert_eq!(stack(&ctx), [7]);
 }
 
 #[test]
 fn instr_slice_yields_and_resumes() {
-    let (res, mut ctx, mut rt) = run(&[JMP, 0]);
+    let (res, _, mut rt) = run(&[JMP, 0]);
     assert_eq!(res, Ok(Status::Yielded));
 
-    Engine::load(&mut ctx, &rt, &prog(&[PSH, 1, PSH, 2, ADD, HLT])).unwrap();
-    assert_eq!(engine(2).run(&mut ctx, &mut rt), Ok(Status::Yielded));
+    let mut ctx = Context::new(rt.allocate(), &rt, &prog(&[PSH, 1, PSH, 2, ADD, HLT])).unwrap();
+    assert_eq!(engine(2).exec(&mut ctx, &mut rt), Ok(Status::Yielded));
     assert_eq!((ctx.pc, stack(&ctx)), (4, &[1, 2][..]));
-    assert_eq!(engine(2).run(&mut ctx, &mut rt), Ok(Status::Halted));
+    assert_eq!(engine(2).exec(&mut ctx, &mut rt), Ok(Status::Halted));
     assert_eq!(stack(&ctx), [3]);
 }
 
@@ -188,59 +187,58 @@ impl Loader for Flash {
 }
 
 #[test]
-fn read_image_reads_only_the_image() {
+fn loader_reads_only_the_image() {
     let bytes = image(TARGET_ANY, 4, &[HLT], &[1]);
-    // a partition is larger than its image, and erased flash reads as 0xFF
     let mut flash = Flash([&bytes[..], &[0xFF; 32]].concat());
     let mut buf = [0; 64];
-    assert_eq!(read_image(&mut flash, &mut buf), Ok(&bytes[..]));
+    let image = flash.load(&mut buf).unwrap();
+    assert_eq!((image.code, image.data), (&bytes[20..24], &bytes[24..]));
 
     let mut small = [0; 8];
     let need = bytes.len();
     assert_eq!(
-        read_image(&mut flash, &mut small),
-        Err(LoadError::Image(ImageError::TooLarge { need, have: 8 }))
+        flash.load(&mut small).err(),
+        Some(LoadError::Image(ImageError::TooLarge { need, have: 8 }))
     );
     assert_eq!(
-        read_image(&mut Flash(vec![0xFF; 32]), &mut buf),
-        Err(LoadError::Image(ImageError::BadImage))
+        Flash(vec![0xFF; 32]).load(&mut buf).err(),
+        Some(LoadError::Image(ImageError::BadImage))
     );
     assert_eq!(
-        read_image(&mut Flash(vec![]), &mut buf),
-        Err(LoadError::Loader("out of bounds"))
+        Flash(vec![]).load(&mut buf).err(),
+        Some(LoadError::Loader("out of bounds"))
     );
 }
 
 #[test]
-fn load_checks_target_and_memory_then_copies_data() {
+fn new_checks_target_and_memory_then_copies_data() {
     let mut rt = Rt::default();
-    let mut ctx = Context::new(rt.allocate());
-    let load = |ctx: &mut Context<'static>, rt: &Rt, bytes: Vec<u8>| {
-        Engine::load(ctx, rt, &Image::parse(bytes.leak()).unwrap())
-    };
+    let mut memory = rt.allocate();
+    let img =
+        |target, mem_len, words: &[i32], data: &[u8]| Image::parse(image(target, mem_len, words, data).leak()).unwrap();
 
     assert_eq!(
-        load(&mut ctx, &rt, image(TARGET + 1, 4, &[HLT], &[])),
-        Err(ImageError::WrongTarget(TARGET + 1))
+        Context::new(memory.reborrow(), &rt, &img(TARGET + 1, 4, &[HLT], &[])).err(),
+        Some(ImageError::WrongTarget(TARGET + 1))
     );
     assert_eq!(
-        load(&mut ctx, &rt, image(TARGET, MEM_LEN as u32 + 1, &[HLT], &[])),
-        Err(ImageError::MemTooSmall {
+        Context::new(memory.reborrow(), &rt, &img(TARGET, MEM_LEN as u32 + 1, &[HLT], &[])).err(),
+        Some(ImageError::MemTooSmall {
             need: MEM_LEN as u32 + 1,
             have: MEM_LEN
         })
     );
-    assert_eq!(engine(INSTR_SLICE).run(&mut ctx, &mut rt), Ok(Status::Halted));
 
-    load(&mut ctx, &rt, image(TARGET, 8, &[PSH, 4, PSH, -1, MSTORE32, HLT], &[])).unwrap();
-    engine(INSTR_SLICE).run(&mut ctx, &mut rt).unwrap();
-    load(
-        &mut ctx,
+    let mut ctx = Context::new(
+        memory.reborrow(),
         &rt,
-        image(TARGET, 8, &[PSH, 0, MLOAD32, PSH, 4, MLOAD32, HLT], &[1, 2, 3, 4]),
+        &img(TARGET, 8, &[PSH, 4, PSH, -1, MSTORE32, HLT], &[]),
     )
     .unwrap();
-    engine(INSTR_SLICE).run(&mut ctx, &mut rt).unwrap();
+    engine(INSTR_SLICE).exec(&mut ctx, &mut rt).unwrap();
+    let words = [PSH, 0, MLOAD32, PSH, 4, MLOAD32, HLT];
+    let mut ctx = Context::new(memory.reborrow(), &rt, &img(TARGET, 8, &words, &[1, 2, 3, 4])).unwrap();
+    engine(INSTR_SLICE).exec(&mut ctx, &mut rt).unwrap();
     assert_eq!(stack(&ctx), [0x0403_0201, 0]);
 }
 

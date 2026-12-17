@@ -59,14 +59,14 @@ Sockets, listeners and BLE objects are identified by handles: small non-negative
 
 Handles have one of two owners:
 
-- **Program handles** are opened by the program's natives (`TCP_CONNECT`, `UDP_OPEN`, …). The runtime closes every program handle the program left open before the next `Engine::load`.
-- **Runtime handles** are opened by the runtime itself, e.g. a desktop runtime's connection to the editor. They survive `Engine::load`, and a program cannot close them: `*_CLOSE` on one returns `ERR_BAD_HANDLE`.
+- **Program handles** are opened by the program's natives (`TCP_CONNECT`, `UDP_OPEN`, …). The runtime closes every program handle the program left open before the next `Context::new`.
+- **Runtime handles** are opened by the runtime itself, e.g. a desktop runtime's connection to the editor. They survive `Context::new`, and a program cannot close them: `*_CLOSE` on one returns `ERR_BAD_HANDLE`.
 
 ### Buffers
 
 Data is passed as a `ptr len` pair: a byte range `ptr .. ptr + len - 1` in the engine's linear memory. A native reads from it or writes into it. Strings, such as a BLE device name, are UTF-8 bytes in a buffer with no terminator.
 
-Linear memory is sized by the host, cleared on every `Engine::load` (see [vm.md](vm.md#linear-memory)). A program fills it with `MSTORE8` / `MSTORE32` (see [opcode.md](opcode.md#memory)), including constants such as names and UUIDs. An out-of-range `ptr len` halts the VM.
+Linear memory is sized by the host, cleared on every `Context::new` (see [vm.md](vm.md#linear-memory)). A program fills it with `MSTORE8` / `MSTORE32` (see [opcode.md](opcode.md#memory)), including constants such as names and UUIDs. An out-of-range `ptr len` halts the VM.
 
 ### Addresses
 
@@ -130,7 +130,7 @@ Module `0x12`, ids `0x1200 .. 0x12FF`. Peripheral role only: the robot advertise
 ## Open questions
 
 1. **Module lookup:** registering natives by module instead of one dense common table (see [native_common.md](native_common.md#modules)).
-2. **Cleanup between programs:** closing program handles before the next `Engine::load` (see [Handles](#handles)) needs a reset hook from the VM to the runtime.
+2. **Cleanup between programs:** closing program handles before the next `Context::new` (see [Handles](#handles)) needs a reset hook from the VM to the runtime.
 3. **Network join:** whether Wi-Fi setup stays runtime configuration or becomes its own module.
 4. **Hostnames:** a DNS native, taking the name as a buffer.
 5. **BLE scope:** central role, and 16-bit UUIDs to avoid a buffer for standard services.

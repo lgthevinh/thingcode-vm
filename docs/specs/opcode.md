@@ -188,7 +188,7 @@ Reserved, not implemented yet.
 
 ### INVOKE_NATIVE
 
-Calls a runtime function through `Runtime::invoke` of the runtime passed to `Engine::run`.
+Calls a runtime function through `Runtime::invoke` of the runtime passed to `Engine::exec`.
 
 - Operand: `id`, a 16-bit native id. `0x0000 .. 0x7FFF` are common natives, the same on every runtime that provides them; `0x8000 .. 0xFFFF` are specific to one runtime (see [native_common.md](native_common.md#id-ranges)).
 - Stack effect: `( args -- )`, depends on the native; each native pops its own arguments
@@ -204,13 +204,13 @@ Pauses the program.
 
 - Operand: none
 - Stack effect: `( ms -- )`
-- `Engine::run` returns `Status::Waiting(ms)`. The engine does not sleep itself: the host pauses, then calls `run` again to continue after the `WAIT` (see [vm.md](vm.md#enginerun)).
+- `Engine::exec` returns `Status::Waiting(ms)`. The engine does not sleep itself: the host pauses, then calls `exec` again to continue after the `WAIT` (see [vm.md](vm.md#engineexec)).
 - On ThingBot, `main` awaits an embassy `Timer`, so other tasks keep running. On Linux, the host calls `thread::sleep`.
 - Negative `ms` is treated as `0`.
 
 ## Memory
 
-Linear memory is a byte array given by the host, cleared to zero by `Engine::load` (see [vm.md](vm.md#linear-memory)). Programs keep their variables in it, and natives read and write buffers in it as `ptr len` pairs.
+Linear memory is a byte array given by the host, cleared to zero by `Context::new` (see [vm.md](vm.md#linear-memory)). Programs keep their variables in it, and natives read and write buffers in it as `ptr len` pairs.
 
 - Words are 32-bit little-endian: the low byte is at the lowest address.
 - Addresses need no alignment.
@@ -255,7 +255,7 @@ Stores one word into memory.
 
 ## Errors
 
-A fault halts the VM: `Engine::run` returns `Err(EngineError { pc, fault })`, where `pc` is the word index of the faulting instruction. The host logs it. `Fault` is defined in `vm-core/src/engine/error.rs`:
+A fault halts the VM: `Engine::exec` returns `Err(EngineError { pc, fault })`, where `pc` is the word index of the faulting instruction. The host logs it. `Fault` is defined in `vm-core/src/engine/error.rs`:
 
 | `Fault`              | Trigger                                                       |
 |----------------------|---------------------------------------------------------------|

@@ -22,7 +22,6 @@ impl<'p> Image<'p> {
     pub fn parse(bytes: &'p [u8]) -> Result<Self, ImageError> {
         let (header, body) = bytes.split_first_chunk::<HEADER_LEN>().ok_or(BadImage)?;
         let header = Header::new(header)?;
-        // nothing may trail the data
         if header.code_len.checked_add(header.data_len) != Some(body.len()) {
             return Err(BadImage);
         }
@@ -36,7 +35,6 @@ impl<'p> Image<'p> {
         })
     }
 
-    /// Total image length in bytes, read from its header alone.
     pub fn len(header: &[u8; HEADER_LEN]) -> Result<usize, ImageError> {
         let header = Header::new(header)?;
         HEADER_LEN
@@ -62,7 +60,6 @@ impl Header {
         let mem_len = u32_at(8);
         let code_len = u32_at(12);
         let data_len = u32_at(16);
-        // code is whole words, and data must fit in the memory the program asks for
         if !code_len.is_multiple_of(4) || data_len > mem_len {
             return Err(BadImage);
         }

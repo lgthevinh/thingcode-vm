@@ -30,14 +30,17 @@ fn main() -> ExitCode {
     let engine = Engine::new(Config {
         instr_slice: INSTR_SLICE,
     });
-    let mut ctx = Context::new(rt.allocate());
-    if let Err(e) = Image::parse(&bytes).and_then(|image| Engine::load(&mut ctx, &rt, &image)) {
-        error!("{path}: {e}");
-        return ExitCode::FAILURE;
-    }
+    let memory = rt.allocate();
+    let mut ctx = match Image::parse(&bytes).and_then(|image| Context::new(memory, &rt, &image)) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            error!("{path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     loop {
-        match engine.run(&mut ctx, &mut rt) {
+        match engine.exec(&mut ctx, &mut rt) {
             Ok(Status::Yielded) => {}
             Ok(Status::Waiting(ms)) => thread::sleep(Duration::from_millis(ms.into())),
             Ok(Status::Halted) => {

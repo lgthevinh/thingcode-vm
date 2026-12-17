@@ -38,7 +38,7 @@ HLT,        // 27
 
 - `x` goes 10 → 50 → 250 → 1250. At 1250, `GT` pushes `1`, and `JNZ` jumps to the end.
 - `MSTORE32` pops the word, then the address, so the address of `x` is pushed before the value is computed.
-- Linear memory is only cleared by the next `Engine::load`, so `mem[0..4]` still holds `1250` after the program halts.
+- Linear memory is only cleared by the next `Context::new`, so `mem[0..4]` still holds `1250` after the program halts.
 
 ## Expected output
 

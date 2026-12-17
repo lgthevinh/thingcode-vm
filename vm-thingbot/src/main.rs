@@ -17,7 +17,7 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use log::{error, info};
-use vm_core::{Config, Context, Engine, Runtime, Status};
+use vm_core::{Config, Engine, Runtime, Status};
 
 use runtime::ThingbotRuntime;
 use thingbot::Thingbot;
@@ -44,25 +44,25 @@ async fn main(_spawner: Spawner) -> ! {
     let engine = Engine::new(Config {
         instr_slice: INSTR_SLICE,
     });
-    let mut ctx = Context::new(rt.allocate());
-    match program::load(peripherals.FLASH, &mut ctx, &rt) {
-        Ok(()) => info!("program loaded"),
-        Err(e) => error!("no program: {e:?}"),
-    }
-
-    loop {
-        match engine.run(&mut ctx, &mut rt) {
-            Ok(Status::Yielded) => embassy_futures::yield_now().await,
-            Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
-            Ok(Status::Halted) => {
-                info!("halt");
-                break;
-            }
-            Err(e) => {
-                error!("{e}");
-                break;
+    match program::load(peripherals.FLASH, rt.allocate(), &rt) {
+        Ok(mut ctx) => {
+            info!("program loaded");
+            loop {
+                match engine.exec(&mut ctx, &mut rt) {
+                    Ok(Status::Yielded) => embassy_futures::yield_now().await,
+                    Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
+                    Ok(Status::Halted) => {
+                        info!("halt");
+                        break;
+                    }
+                    Err(e) => {
+                        error!("{e}");
+                        break;
+                    }
+                }
             }
         }
+        Err(e) => error!("no program: {e:?}"),
     }
 
     loop {

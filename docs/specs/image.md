@@ -1,6 +1,6 @@
 # Program Image Specification
 
-A program image is the file a host loads into a `Context`: a fixed header, the Thingcode words and the initial contents of linear memory. It is parsed by `Image::parse` in `vm-core/src/program/image.rs` and loaded by `Engine::load` (see [vm.md](vm.md#engineload)). Image files use the extension `.tcb`.
+A program image is the file a host loads into a `Context`: a fixed header, the Thingcode words and the initial contents of linear memory. It is parsed by `Image::parse` in `vm-core/src/program/image.rs` and loaded by `Context::new` (see [vm.md](vm.md#contextnew)). Image files use the extension `.tcb`.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ All fields are little-endian.
 |------:|-------------------|--------------------------------------------------|
 | 0     | `TARGET_ANY`      | Any runtime: the program uses only common natives |
 | 1     | `TARGET_THINGBOT` | `ThingbotRuntime`                                |
-| 2     | `TARGET_DESKTOP`  | The ThingBlock desktop runtime                   |
+| 2     | `TARGET_NEO`      | The ThingBlock Neo desktop runtime               |
 | 3     | `TARGET_LINUX`    | `LinuxRuntime`                                   |
 
 The constants are in `vm-core/src/runtime/define.rs`. Each runtime declares its own as `Runtime::TARGET`. New targets take the next free value.
@@ -48,36 +48,35 @@ The constants are in `vm-core/src/runtime/define.rs`. Each runtime declares its 
 
 ```rust
 let image = Image::parse(&bytes)?;
-Engine::load(&mut ctx, &runtime, &image)?;
+let ctx = Context::new(memory.reborrow(), &runtime, &image)?;
 ```
 
-`Image::parse` checks the header and splits the bytes without copying. `Image::len` reads the total length from the 20-byte header alone, for loaders that read an image in pieces. `Engine::load` then:
+`Image::parse` checks the header and splits the bytes without copying. `Image::len` reads the total length from the 20-byte header alone, for loaders that read an image in pieces. `Context::new` then:
 
 1. Rejects the image if `target` is neither `TARGET_ANY` nor the runtime's `TARGET`.
 2. Rejects it if `mem_len` is larger than the memory the runtime allocated.
-3. Resets the registers, zeroes linear memory and copies the data section to its start.
+3. Builds the context with zeroed registers, zeroes linear memory and copies the data section to its start.
 
 ### Reading from storage
 
-A host whose image sits in block storage (flash, an SD card) implements `Loader` and calls `read_image` instead of reading the bytes itself:
+A host whose image sits in block storage (flash, an SD card) implements `Loader::read` and calls `Loader::load` instead of reading the bytes itself:
 
 ```rust
 pub trait Loader {
     type Error;
     fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), Self::Error>;
+    fn load<'b>(&mut self, buf: &'b mut [u8]) -> Result<Image<'b>, LoadError<Self::Error>>; // provided
 }
-
-pub fn read_image<'b, L: Loader>(loader: &mut L, buf: &'b mut [u8]) -> Result<&'b [u8], LoadError<L::Error>>
 ```
 
-`read_image` reads the header at offset 0, sizes the image with `Image::len`, then reads only that many bytes into `buf` and returns them. It fails with:
+`load` is a provided method: it reads the header at offset 0, sizes the image with `Image::len`, then reads only that many bytes into `buf` and parses them with `Image::parse`. The returned `Image` borrows `buf`. It fails with:
 
 | `LoadError`              | When                                                  |
 |--------------------------|-------------------------------------------------------|
 | `Loader(e)`              | `Loader::read` failed with `e`                        |
-| `Image(e)`               | An `ImageError`: the header is invalid, or `TooLarge` |
+| `Image(e)`               | An `ImageError`: the image is invalid, or `TooLarge`  |
 
-The returned bytes still go through `Image::parse` and `Engine::load`. The code is in `vm-core/src/program/loader.rs`.
+The returned image then goes to `Context::new`. The code is in `vm-core/src/program/loader.rs`.
 
 Where the bytes come from is up to the host:
 
@@ -100,7 +99,7 @@ Where the bytes come from is up to the host:
 
 - The cargo runner flashes this table with the firmware (`--partition-table partitions.csv`).
 - A program is written without rebuilding the firmware: `espflash write-bin 0x110000 prog.tcb`.
-- At boot, `vm-thingbot/src/program.rs` finds the partition by label, implements `Loader` for it, and calls `read_image` with a 16 KB static buffer. An image larger than 16 KB is rejected with `TooLarge`. A missing partition is `Loader(Invalid)`.
+- At boot, `vm-thingbot/src/program.rs` finds the partition by label, implements `Loader` for it, and calls its `load` with a 16 KB static buffer. An image larger than 16 KB is rejected with `TooLarge`. A missing partition is `Loader(Invalid)`.
 - Erased flash reads as `0xFF`, so with no program written the header fails with `BadImage`: ThingBot logs `no program` and idles.
 - The subtype is `undefined` because `esp-bootloader-esp-idf` cannot read custom data subtypes.
 
@@ -112,11 +111,11 @@ Load errors are `ImageError`, in `vm-core/src/program/error.rs`, separate from t
 |--------------------------|----------------|-------------------------------------------------------------|
 | `BadImage`               | `Image::parse` | Too short, wrong magic, `code_len` not a multiple of 4, `data_len > mem_len`, or the length does not match the header |
 | `BadVersion(v)`          | `Image::parse` | `version` is not `1`                                        |
-| `WrongTarget(t)`         | `Engine::load` | `target` is not `TARGET_ANY` or the runtime's target        |
-| `MemTooSmall { need, have }` | `Engine::load` | `mem_len` is larger than the runtime's linear memory    |
-| `TooLarge { need, have }` | `read_image`  | The image is `need` bytes, the buffer holds only `have`     |
+| `WrongTarget(t)`         | `Context::new` | `target` is not `TARGET_ANY` or the runtime's target        |
+| `MemTooSmall { need, have }` | `Context::new` | `mem_len` is larger than the runtime's linear memory    |
+| `TooLarge { need, have }` | `Loader::load` | The image is `need` bytes, the buffer holds only `have`     |
 
-A rejected image leaves the context as it was: still halted, or still holding its previous program.
+A rejected image creates no context, and the borrowed memory is free again for the next one.
 
 ## Versions
 

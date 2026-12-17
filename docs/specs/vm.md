@@ -24,9 +24,8 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
 - [Source layout](#source-layout)
 - [Lifecycle](#lifecycle)
   - [Context::new](#contextnew)
-  - [Engine::load](#engineload)
   - [Engine::new](#enginenew)
-  - [Engine::run](#enginerun)
+  - [Engine::exec](#engineexec)
 - [Execution loop](#execution-loop)
 - [Dispatch](#dispatch)
 - [Natives](#natives)
@@ -40,23 +39,23 @@ The core crate `vm-core` is `no_std`, has no hardware dependencies, and is teste
 ## Architecture
 
 ```
-Context::new(runtime.allocate()) ──▶ Context { prog, registers, Memory<'static> }
+Context::new(memory.reborrow(), &runtime, &image) ──▶ Context { prog, registers, Memory<'p> }
 
-engine.run(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
+engine.exec(&mut ctx, &mut runtime) ──▶ Engine::step(ctx, runtime)
                                              └─ INVOKE_NATIVE id ──▶ runtime.invoke(id, &mut ctx)
 ```
 
 ### Engine
 
-`Engine` (`vm-core/src/engine.rs`) is the interpreter. It holds only its `Config` and no program state: `load` and `run` drive a context, `step` executes one instruction, and `push`, `pop` and `mem` are the stack and memory access that natives use. Only `run` reads the config; the other functions take no `self`. It knows nothing about the board.
+`Engine` (`vm-core/src/engine.rs`) is the interpreter. It holds only its `Config` and no program state: `exec` executes a context and `step` executes one instruction. It knows nothing about the board.
 
-Switching programs is calling `run` on a different context: there are no registers to save or restore.
+Switching programs is calling `exec` on a different context: there are no registers to save or restore.
 
 `Config` (`vm-core/src/engine/config.rs`) holds the engine's settings, given once to `Engine::new`:
 
 ```rust
 pub struct Config {
-    pub instr_slice: u32, // most instructions one `run` executes before it yields
+    pub instr_slice: u32, // most instructions one `exec` executes before it yields
 }
 ```
 
@@ -70,12 +69,14 @@ pub struct Context<'p> {
     pub pc: usize,                // word index of the next instruction
     pub sp: usize,                // number of values on the operand stack
     pub call_sp: usize,           // number of active calls
-    pub memory: Memory<'static>,  // operand stack, call stack and linear memory
+    pub memory: Memory<'p>,       // operand stack, call stack and linear memory, borrowed from the host
     pub halted: bool,
 }
 ```
 
-The runtime is not owned: the host borrows it once to allocate the memory, and `run` borrows it for each call, so several contexts can share one board later.
+A context is one loaded program: `Context::new` loads the image into it (see [Context::new](#contextnew)), and the engine only executes it.
+
+The runtime is not owned: the host borrows it once to allocate the memory, and `exec` borrows it for each call, so several contexts can share one board later.
 
 ### Runtime
 
@@ -96,11 +97,11 @@ Each host implements it:
 | `vm-thingbot` | `ThingbotRuntime` | The `Thingbot` board, the VM memory statics |
 | `vm-linux`    | `LinuxRuntime`    | Nothing, there is no board                  |
 
-The host creates the hardware, builds the runtime and passes `&mut runtime` to every `run`. The VM never creates or frees hardware resources.
+The host creates the hardware, builds the runtime and passes `&mut runtime` to every `exec`. The VM never creates or frees hardware resources.
 
 ### Host memory
 
-The host asks the runtime for the instance's memory with `Runtime::allocate` and passes it to `Context::new`. `vm-core` never allocates itself, and the slice lengths are the instance's limits. `Memory` is defined in `vm-core/src/runtime/memory.rs`:
+The host asks the runtime for the instance's memory with `Runtime::allocate` once, keeps it, and lends it to each program's context with `Memory::reborrow`. When the context is dropped the memory is free for the next program, also when `Context::new` rejects an image. `vm-core` never allocates itself, and the slice lengths are the instance's limits. `Memory` is defined in `vm-core/src/runtime/memory.rs`:
 
 ```rust
 pub struct Memory<'m> {
@@ -160,15 +161,15 @@ Held by the engine.
 
 - Programs keep their variables in it and access it with `MLOAD8`, `MSTORE8`, `MLOAD32` and `MSTORE32` (see [opcode.md](opcode.md#memory)). Constant data, such as names and UUIDs, is written with the same opcodes.
 - **Shared with calls:** there are no per-call frames, so a callee writing memory overwrites the caller's values. Where each variable lives is up to the program.
-- Natives get buffers from it as `ptr len` pairs, through `Engine::mem`:
+- Natives get buffers from it as `ptr len` pairs, through `Context::mem`:
 
   ```rust
-  pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], Fault>;
+  pub fn mem(&mut self, ptr: i32, len: i32) -> Result<&mut [u8], Fault>;
   ```
 
   It returns `mem[ptr .. ptr + len]` when that range fits in memory, otherwise `Fault::BadMem`. A negative `ptr` or `len` is out of range too, so a native passes the values it popped as they are.
 - Words are 32-bit little-endian, and addresses need no alignment.
-- **Cleared on load:** `Engine::load` sets every byte to `0`, then copies the image's data section to the start, so a program never sees the previous program's buffers.
+- **Cleared on load:** `Context::new` sets every byte to `0`, then copies the image's data section to the start, so a program never sees the previous program's buffers.
 
 ## Source layout
 
@@ -191,11 +192,11 @@ vm-thingbot/           not in the workspace, built from its own directory
 | Module                                 | Role                                                                               |
 |----------------------------------------|------------------------------------------------------------------------------------|
 | `vm-core/src/lib.rs`                   | Module declarations and the public API                                             |
-| `vm-core/src/engine.rs`                | `Engine`: load/run, push/pop/mem, `step` with one `match` arm per opcode; `Status` |
+| `vm-core/src/engine.rs`                | `Engine`: `exec`, `step` with one `match` arm per opcode; `Status`                 |
 | `vm-core/src/engine/config.rs`         | `Config`: `instr_slice`                                                            |
-| `vm-core/src/program/context.rs`       | `Context` and `Context::new`                                                       |
+| `vm-core/src/program/context.rs`       | `Context`: `new` loads an image; `push`, `pop`, `mem` for natives                  |
 | `vm-core/src/program/image.rs`         | `Image`, `Image::parse`: the program image format                                  |
-| `vm-core/src/program/loader.rs`        | `Loader`, `read_image`: reading an image from storage into RAM                     |
+| `vm-core/src/program/loader.rs`        | `Loader`: reading an image from storage into RAM                                   |
 | `vm-core/src/program/error.rs`         | `ImageError`, `LoadError`                                                          |
 | `vm-core/src/op.rs`                    | Opcode constants                                                                   |
 | `vm-core/src/runtime.rs`               | `Runtime` trait: `allocate`, `invoke`                                              |
@@ -219,11 +220,11 @@ vm-thingbot/           not in the workspace, built from its own directory
 
 ```rust
 let engine = Engine::new(Config { instr_slice: INSTR_SLICE });
-let mut ctx = Context::new(runtime.allocate());
-Engine::load(&mut ctx, &runtime, &Image::parse(&bytes)?)?;
+let mut memory = runtime.allocate();
+let mut ctx = Context::new(memory.reborrow(), &runtime, &Image::parse(&bytes)?)?;
 
 loop {
-    match engine.run(&mut ctx, &mut runtime) {
+    match engine.exec(&mut ctx, &mut runtime) {
         Ok(Status::Yielded) => embassy_futures::yield_now().await,
         Ok(Status::Waiting(ms)) => Timer::after_millis(ms.into()).await,
         Ok(Status::Halted) => break,
@@ -234,9 +235,14 @@ loop {
 
 ### Context::new
 
-`pub fn new(memory: Memory<'static>) -> Self`
+`pub fn new<R: Runtime>(memory: Memory<'p>, rt: &R, image: &Image<'p>) -> Result<Self, ImageError>`
 
-Creates a context on the given memory (see [Host memory](#host-memory)). Nothing is loaded yet, so `run` returns `Status::Halted`.
+Loads a parsed image (see [image.md](image.md)) into a new context on `memory` (see [Host memory](#host-memory)). It returns `WrongTarget` if the image is for another runtime and `MemTooSmall` if it needs more memory than `memory` has. Otherwise:
+
+- `prog` is the image's code; `pc`, `sp` and `call_sp` are `0`.
+- Every byte of `mem` is set to `0`, then the data section is copied to its start. The stacks need no clearing, since `sp` and `call_sp` are `0`.
+
+Each program gets its own context. Running programs one after another on the same memory is a new `Context::new(memory.reborrow(), …)` each time.
 
 ### Engine::new
 
@@ -244,36 +250,25 @@ Creates a context on the given memory (see [Host memory](#host-memory)). Nothing
 
 Creates an engine with the given settings (see [Engine](#engine)). One engine can run any number of contexts.
 
-### Engine::load
+### Engine::exec
 
-`pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, rt: &R, image: &Image<'p>) -> Result<(), ImageError>`
-
-Loads a parsed image (see [image.md](image.md)). It returns `WrongTarget` if the image is for another runtime and `MemTooSmall` if it needs more memory than the context has; the context is then unchanged. Otherwise it resets the context:
-
-- `prog` is the image's code; `pc`, `sp` and `call_sp` are `0`.
-- Every byte of `mem` is set to `0`, then the data section is copied to its start. The stacks need no clearing, since `sp` and `call_sp` are `0`.
-
-The same context can load and run several programs one after another.
-
-### Engine::run
-
-`pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, EngineError>`
+`pub fn exec(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, EngineError>`
 
 Steps the context at most `config.instr_slice` instructions, until it halts, waits, faults or uses up the slice:
 
-- `Ok(Status::Halted)`: the program executed `HLT`. Calling `run` again returns `Halted` at once.
-- `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `run` again to resume after the `WAIT`.
-- `Ok(Status::Yielded)`: `config.instr_slice` instructions ran without halting or waiting. The context keeps its state, and the next `run` continues at `pc`.
-- `Err(EngineError { pc, fault })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `run` returns `Halted` from then on.
+- `Ok(Status::Halted)`: the program executed `HLT`. Calling `exec` again returns `Halted` at once.
+- `Ok(Status::Waiting(ms))`: the program executed `WAIT`. The host pauses for `ms`, then calls `exec` again to resume after the `WAIT`.
+- `Ok(Status::Yielded)`: `config.instr_slice` instructions ran without halting or waiting. The context keeps its state, and the next `exec` continues at `pc`.
+- `Err(EngineError { pc, fault })`: the instruction at `pc` faulted (see [Errors and halting](#errors-and-halting)). The instance is halted, and `exec` returns `Halted` from then on.
 
 The engine never sleeps itself, so how to pause is up to the host. `vm-thingbot` awaits an embassy `Timer`, so other tasks keep running. `vm-linux` calls `thread::sleep`.
 
-The instruction slice hands control back to the host during a busy loop, so a program without `WAIT` cannot block it. Between slices the host can check a stop request, run another context, or let other tasks run. `vm-thingbot` yields to the embassy executor, and `vm-linux` calls `run` again. Both hosts use an `INSTR_SLICE` of `10_000` instructions.
+The instruction slice hands control back to the host during a busy loop, so a program without `WAIT` cannot block it. Between slices the host can check a stop request, run another context, or let other tasks run. `vm-thingbot` yields to the embassy executor, and `vm-linux` calls `exec` again. Both hosts use an `INSTR_SLICE` of `10_000` instructions.
 
 ## Execution loop
 
 ```
-Engine::run:
+Engine::exec:
     up to config.instr_slice times, while not ctx.halted:
         Engine::step:
             op = word at pc, pc += 1
@@ -302,7 +297,7 @@ Board functions are added as natives instead (see [Natives](#natives)).
 
 A native is a runtime function, reached through `Runtime::invoke`. `INVOKE_NATIVE id` checks that `id` is in `0 .. 0xFFFF`, then calls `runtime.invoke(id, ctx)`; the runtime dispatches on `id` itself.
 
-A native pops its own arguments with `Engine::pop`, reaches buffers through `Engine::mem`, and reaches hardware through the runtime. On a runtime failure it logs the cause and returns `Fault::NativeFailed`. A runtime returns `Fault::BadNative(id)` for an id it does not provide. Either error halts the instance.
+A native pops its own arguments with `ctx.pop()`, returns results with `ctx.push()`, reaches buffers through `ctx.mem()`, and reaches hardware through the runtime. On a runtime failure it logs the cause and returns `Fault::NativeFailed`. A runtime returns `Fault::BadNative(id)` for an id it does not provide. Either error halts the instance.
 
 ### Id ranges
 
@@ -352,7 +347,7 @@ There is no heap: `esp-alloc` is not used. The VM memory and the 16 KB program i
 
 ## Errors and halting
 
-`Engine::run` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(EngineError { pc, fault })` and the instance halts. The host logs it; the engine itself does not log errors. `EngineError` and `Fault` implement `Display` (`division by zero at pc 4`), so every host reports the same messages. Errors from loading an image are `ImageError`, not `Fault` (see [image.md](image.md#errors)).
+`Engine::exec` stops normally on `HLT`, returning `Ok(Status::Halted)`. On a fault it returns `Err(EngineError { pc, fault })` and the instance halts. The host logs it; the engine itself does not log errors. `EngineError` and `Fault` implement `Display` (`division by zero at pc 4`), so every host reports the same messages. Errors from loading an image are `ImageError`, not `Fault` (see [image.md](image.md#errors)).
 
 | `Fault`              | Raised by                                       |
 |----------------------|-------------------------------------------------|
@@ -365,7 +360,7 @@ There is no heap: `esp-alloc` is not used. The VM memory and the 16 KB program i
 | `CallUnderflow`      | `RET`                                           |
 | `NotImplemented`     | `INVOKE_STATIC`                                 |
 | `BadNative(id)`      | `INVOKE_NATIVE`                                 |
-| `BadMem { ptr, len }`| `MLOAD*`, `MSTORE*`, `Engine::mem`              |
+| `BadMem { ptr, len }`| `MLOAD*`, `MSTORE*`, `Context::mem`             |
 | `NativeFailed`       | A native whose runtime call failed              |
 
 ## Limitations

@@ -5,8 +5,8 @@ pub use config::Config;
 pub use error::{EngineError, Fault};
 
 use crate::op::*;
-use crate::program::{Context, Image, ImageError};
-use crate::runtime::{NATIVE_ID_MAX, Runtime, TARGET_ANY};
+use crate::program::Context;
+use crate::runtime::{NATIVE_ID_MAX, Runtime};
 use Fault::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,30 +25,7 @@ impl Engine {
         Self { config }
     }
 
-    pub fn load<'p, R: Runtime>(ctx: &mut Context<'p>, _rt: &R, image: &Image<'p>) -> Result<(), ImageError> {
-        if image.target != TARGET_ANY && image.target != R::TARGET {
-            return Err(ImageError::WrongTarget(image.target));
-        }
-        let have = ctx.memory.mem.len();
-        if image.mem_len as usize > have {
-            return Err(ImageError::MemTooSmall {
-                need: image.mem_len,
-                have,
-            });
-        }
-
-        ctx.prog = image.code;
-        ctx.pc = 0;
-        ctx.sp = 0;
-        ctx.call_sp = 0;
-        ctx.memory.mem.fill(0);
-        // parse keeps data within mem_len, which fits in mem
-        ctx.memory.mem[..image.data.len()].copy_from_slice(image.data);
-        ctx.halted = false;
-        Ok(())
-    }
-
-    pub fn run(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, EngineError> {
+    pub fn exec(&self, ctx: &mut Context, rt: &mut impl Runtime) -> Result<Status, EngineError> {
         for _ in 0..self.config.instr_slice {
             if ctx.halted {
                 break;
@@ -68,25 +45,6 @@ impl Engine {
         Ok(if ctx.halted { Status::Halted } else { Status::Yielded })
     }
 
-    pub fn push(ctx: &mut Context, val: i32) -> Result<(), Fault> {
-        *ctx.memory.stack.get_mut(ctx.sp).ok_or(StackOverflow)? = val;
-        ctx.sp += 1;
-        Ok(())
-    }
-
-    pub fn pop(ctx: &mut Context) -> Result<i32, Fault> {
-        ctx.sp = ctx.sp.checked_sub(1).ok_or(StackUnderflow)?;
-        Ok(ctx.memory.stack[ctx.sp])
-    }
-
-    pub fn mem<'c>(ctx: &'c mut Context, ptr: i32, len: i32) -> Result<&'c mut [u8], Fault> {
-        usize::try_from(ptr)
-            .ok()
-            .zip(usize::try_from(len).ok())
-            .and_then(|(p, n)| ctx.memory.mem.get_mut(p..p.checked_add(n)?))
-            .ok_or(BadMem { ptr, len })
-    }
-
     fn fetch(ctx: &mut Context) -> Result<i32, Fault> {
         let word = ctx
             .pc
@@ -98,9 +56,9 @@ impl Engine {
     }
 
     fn binary(ctx: &mut Context, f: fn(i32, i32) -> Result<i32, Fault>) -> Result<(), Fault> {
-        let b = Self::pop(ctx)?;
-        let a = Self::pop(ctx)?;
-        Self::push(ctx, f(a, b)?)
+        let b = ctx.pop()?;
+        let a = ctx.pop()?;
+        ctx.push(f(a, b)?)
     }
 
     fn step(ctx: &mut Context, rt: &mut impl Runtime) -> Result<Option<Status>, Fault> {
@@ -111,7 +69,7 @@ impl Engine {
             HLT => return Ok(Some(Status::Halted)),
             PSH => {
                 let val = Self::fetch(ctx)?;
-                Self::push(ctx, val)?;
+                ctx.push(val)?;
             }
             ADD => Self::binary(ctx, |a, b| Ok(a.wrapping_add(b)))?,
             SUB => Self::binary(ctx, |a, b| Ok(a.wrapping_sub(b)))?,
@@ -127,7 +85,7 @@ impl Engine {
             JMP => ctx.pc = target(Self::fetch(ctx)?)?,
             JNZ => {
                 let to = target(Self::fetch(ctx)?)?;
-                if Self::pop(ctx)? != 0 {
+                if ctx.pop()? != 0 {
                     ctx.pc = to;
                 }
             }
@@ -142,7 +100,7 @@ impl Engine {
                 ctx.call_sp = ctx.call_sp.checked_sub(1).ok_or(CallUnderflow)?;
                 ctx.pc = ctx.memory.call_stack[ctx.call_sp] as usize;
             }
-            WAIT => return Ok(Some(Status::Waiting(Self::pop(ctx)?.max(0) as u32))),
+            WAIT => return Ok(Some(Status::Waiting(ctx.pop()?.max(0) as u32))),
             INVOKE_STATIC => return Err(NotImplemented),
             INVOKE_NATIVE => {
                 let id = Self::fetch(ctx)?;
@@ -152,25 +110,25 @@ impl Engine {
                 rt.invoke(id, ctx)?;
             }
             MLOAD8 => {
-                let addr = Self::pop(ctx)?;
-                let byte = Self::mem(ctx, addr, 1)?[0];
-                Self::push(ctx, byte as i32)?;
+                let addr = ctx.pop()?;
+                let byte = ctx.mem(addr, 1)?[0];
+                ctx.push(byte as i32)?;
             }
             MSTORE8 => {
-                let byte = Self::pop(ctx)?;
-                let addr = Self::pop(ctx)?;
-                Self::mem(ctx, addr, 1)?[0] = byte as u8;
+                let byte = ctx.pop()?;
+                let addr = ctx.pop()?;
+                ctx.mem(addr, 1)?[0] = byte as u8;
             }
             MLOAD32 => {
-                let addr = Self::pop(ctx)?;
-                let b = Self::mem(ctx, addr, 4)?;
+                let addr = ctx.pop()?;
+                let b = ctx.mem(addr, 4)?;
                 let word = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                Self::push(ctx, word)?;
+                ctx.push(word)?;
             }
             MSTORE32 => {
-                let word = Self::pop(ctx)?;
-                let addr = Self::pop(ctx)?;
-                Self::mem(ctx, addr, 4)?.copy_from_slice(&word.to_le_bytes());
+                let word = ctx.pop()?;
+                let addr = ctx.pop()?;
+                ctx.mem(addr, 4)?.copy_from_slice(&word.to_le_bytes());
             }
             _ => return Err(BadOpcode(op)),
         }

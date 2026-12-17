@@ -1,6 +1,6 @@
 pub const TARGET_ANY: u16 = 0;
 pub const TARGET_THINGBOT: u16 = 1;
-pub const TARGET_DESKTOP: u16 = 2;
+pub const TARGET_NEO: u16 = 2;
 pub const TARGET_LINUX: u16 = 3;
 
 pub const NATIVE_SPECIFIC_BASE: i32 = 0x8000;

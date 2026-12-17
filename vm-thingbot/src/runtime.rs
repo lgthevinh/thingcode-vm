@@ -1,8 +1,7 @@
 use log::{error, info};
 use static_cell::ConstStaticCell;
 use vm_core::{
-    Context, ERR_AGAIN, Engine, Fault, Memory, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR, Runtime,
-    TARGET_THINGBOT,
+    Context, ERR_AGAIN, Fault, Memory, NATIVE_SPECIFIC_BASE, PRINT_INT, PRINT_STR, READ_STR, Runtime, TARGET_THINGBOT,
 };
 
 use crate::thingbot::{Actuator, ActuatorError, Thingbot};
@@ -58,14 +57,14 @@ impl Runtime for ThingbotRuntime {
 }
 
 fn print_int(ctx: &mut Context) -> Result<(), Fault> {
-    info!("{}", Engine::pop(ctx)?);
+    info!("{}", ctx.pop()?);
     Ok(())
 }
 
 fn print_str(ctx: &mut Context) -> Result<(), Fault> {
-    let len = Engine::pop(ctx)?;
-    let ptr = Engine::pop(ctx)?;
-    let bytes = Engine::mem(ctx, ptr, len)?;
+    let len = ctx.pop()?;
+    let ptr = ctx.pop()?;
+    let bytes = ctx.mem(ptr, len)?;
     match core::str::from_utf8(bytes) {
         Ok(line) => info!("{line}"),
         Err(_) => info!("{bytes:?}"),
@@ -73,12 +72,11 @@ fn print_str(ctx: &mut Context) -> Result<(), Fault> {
     Ok(())
 }
 
-// No input source on ThingBot yet, so a line is never waiting
 fn read_str(ctx: &mut Context) -> Result<(), Fault> {
-    let len = Engine::pop(ctx)?;
-    let ptr = Engine::pop(ctx)?;
-    Engine::mem(ctx, ptr, len)?;
-    Engine::push(ctx, ERR_AGAIN)
+    let len = ctx.pop()?;
+    let ptr = ctx.pop()?;
+    ctx.mem(ptr, len)?;
+    ctx.push(ERR_AGAIN)
 }
 
 fn check(res: Result<(), ActuatorError>) -> Result<(), Fault> {
@@ -89,30 +87,30 @@ fn check(res: Result<(), ActuatorError>) -> Result<(), Fault> {
 }
 
 fn motor(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
-    let speed = Engine::pop(ctx)?;
-    let id = Engine::pop(ctx)?;
+    let speed = ctx.pop()?;
+    let id = ctx.pop()?;
     check(actuator.set_motor_speed(id, speed))
 }
 
 fn servo(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
-    let angle = Engine::pop(ctx)?;
-    let id = Engine::pop(ctx)?;
+    let angle = ctx.pop()?;
+    let id = ctx.pop()?;
     check(actuator.set_servo_angle(id, angle))
 }
 
 fn spin(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
-    let speed = Engine::pop(ctx)?;
-    let id = Engine::pop(ctx)?;
+    let speed = ctx.pop()?;
+    let id = ctx.pop()?;
     check(actuator.set_servo_speed(id, speed))
 }
 
 fn buzz(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
-    let duty = Engine::pop(ctx)?;
+    let duty = ctx.pop()?;
     check(actuator.set_buzzer(duty))
 }
 
 fn led(ctx: &mut Context, actuator: &mut Actuator) -> Result<(), Fault> {
-    let brightness = Engine::pop(ctx)?;
-    let id = Engine::pop(ctx)?;
+    let brightness = ctx.pop()?;
+    let id = ctx.pop()?;
     check(actuator.set_led(id, brightness))
 }
